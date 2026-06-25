@@ -3,12 +3,12 @@
 /**
  * SECTION 3 — RATED HIGHER / LOWER THAN YOUR AVERAGE
  *
- * Computes delta = filmRating - userAvgRating for each rated film.
+ * Computes delta = yourRating - userAvgRating for each rated film.
  * A) Rated Higher: largest positive delta first
  * B) Rated Lower:  most negative delta first
  *
  * Data requirements:
- *   stats.rated_films  — individual film records with rating + poster_path
+ *   stats.rated_films  — individual film records with your_rating + average_rating + poster_path
  *   stats.average_rating — user's global average
  *
  * Gating: if rated_films is absent or has < 5 entries, hide section.
@@ -78,7 +78,8 @@ function RatingDeviationInner({ stats }: { stats: StatsData }) {
   const { higher, lower } = useMemo<{ higher: EnrichedFilm[]; lower: EnrichedFilm[] }>(() => {
     const films: EnrichedFilm[] = (stats.rated_films ?? []).map((f) => ({
       ...f,
-      delta: Math.round((f.rating - userAvg) * 10) / 10,
+      rating: f.your_rating ?? 0,
+      delta: Math.round(((f.your_rating ?? 0) - userAvg) * 10) / 10,
     }));
     return {
       higher: films.filter((f) => f.delta > 0).sort((a, b) => b.delta - a.delta),

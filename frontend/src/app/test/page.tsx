@@ -92,8 +92,7 @@ export default function TestPage() {
           "_index": 0,
           "title": "Oppenheimer",
           "your_rating": 5.0,
-          "average_rating": 8.1,
-          "rating": 5.0
+          "average_rating": 8.1
         },
         {
           "_index": 2,
