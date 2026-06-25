@@ -25,9 +25,9 @@ export default function TestPage() {
           { "language": "fr", "count": 8 }
         ],
         "top_directors": [
-          { "name": "Christopher Nolan", "count": 5, "avg_rating": 4.4 },
-          { "name": "Denis Villeneuve", "count": 4, "avg_rating": 4.3 },
-          { "name": "Paul Thomas Anderson", "count": 3, "avg_rating": 4.1 }
+          { "name": "Christopher Nolan", "count": 5, "avg_rating": 4.4, "profile_path": "/lxSryRNV3F7s9r8vIW0hBqSzT1w.jpg" },
+          { "name": "Denis Villeneuve", "count": 4, "avg_rating": 4.3, "profile_path": "/1ERfCPSfJL6Q8Y7Eo3pDPG7r0x9.jpg" },
+          { "name": "Paul Thomas Anderson", "count": 3, "avg_rating": 4.1, "profile_path": "/hvVQxpRPz7xhR8VqlV6kLEScI9s.jpg" }
         ],
         "top_genres": [
           { "name": "Action", "count": 42 },
