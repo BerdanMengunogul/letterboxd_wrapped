@@ -39,7 +39,7 @@ async def process_comprehensive_letterboxd_data(
         if task_id:
             task_manager.update_task_progress(task_id, stage, message, progress, total)
         else:
-            print(f"📊 {stage}: {message} ({progress}/{total})")
+            print(f"[{stage}] {message} ({progress}/{total})")
 
     _progress("loading", "Loading CSV data files...", 0, 5)
 
@@ -49,7 +49,7 @@ async def process_comprehensive_letterboxd_data(
     reviews_df = pd.read_csv(csv_files["reviews.csv"]) if "reviews.csv" in csv_files else pd.DataFrame()
 
     if watched_df.empty:
-        raise ValueError("❌ watched.csv is required for analysis.")
+        raise ValueError("[ERROR] watched.csv is required for analysis.")
 
     films_df = watched_df.rename(columns={"Name": "title", "Year": "year"})
 
@@ -525,7 +525,7 @@ async def process_comprehensive_letterboxd_data(
             "Australia": "🇦🇺", "Russia": "🇷🇺", "Brazil": "🇧🇷", "Mexico": "🇲🇽",
         }
         fun_stats["world_tour"] = [
-            {"country": c["name"], "flag": country_flags.get(c["name"], "🎬"), "count": c["count"]}
+            {"country": c["name"], "flag": country_flags.get(c["name"], "?"), "count": c["count"]}
             for c in stats["top_countries"][:5]
         ]
 
@@ -860,7 +860,7 @@ async def process_comprehensive_letterboxd_data(
     )
 
     if os.getenv("DEBUG_CINEMA_SCALE"):
-        print(f"🎬 Cinema Scale: score={stats['sinefil_meter']['score']}, breakdown={stats['sinefil_meter']['breakdown']}")
+        print(f"[CINEMA_SCALE] score={stats['sinefil_meter']['score']}, breakdown={stats['sinefil_meter']['breakdown']}")
 
     # === TOP ACTORS with profiles ===
     cast_counts = Counter([actor for cast_list in films_enriched["cast"].dropna() for actor in cast_list])

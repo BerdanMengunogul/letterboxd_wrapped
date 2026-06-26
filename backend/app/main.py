@@ -36,7 +36,7 @@ logging.getLogger("urllib3").setLevel(logging.WARNING)
 
 warnings.filterwarnings("ignore")
 
-print("🎬 LETTERBOXD WRAPPED - High-Speed Backend Edition")
+print(">> LETTERBOXD WRAPPED - High-Speed Backend Edition")
 print("=" * 60)
 
 
@@ -49,11 +49,11 @@ async def lifespan(app: FastAPI):
         connector=aiohttp.TCPConnector(limit_per_host=20)
     )
     _cleanup = asyncio.create_task(cleanup_loop())
-    print("🚀 FastAPI app startup: aiohttp session created.")
+    print(">> FastAPI app startup: aiohttp session created.")
     yield
     _cleanup.cancel()
     await app.state.aiohttp_session.close()
-    print("🌙 FastAPI app shutdown: aiohttp session closed.")
+    print(">> FastAPI app shutdown: aiohttp session closed.")
 
 
 def create_app() -> FastAPI:
@@ -110,7 +110,7 @@ def create_app() -> FastAPI:
 
     @app.get("/")
     async def root():
-        return {"message": "🎬 Letterboxd Wrapped - High-Speed Backend", "admin": "/admin"}
+        return {"message": ">> Letterboxd Wrapped - High-Speed Backend", "admin": "/admin"}
 
     @app.get("/health")
     async def health_check():
