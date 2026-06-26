@@ -119,6 +119,101 @@ When returning JSON that may contain NaN (e.g. pandas-derived `poster_path` for 
 guard with `isinstance(x, str)` before placing it in the response — `JSONResponse(allow_nan=False)`
 will otherwise raise during render and surface as a CORS-shaped 500 in the browser.
 
+## Development startup & troubleshooting
+
+### Backend startup (MUST follow this procedure)
+The backend is a FastAPI + Uvicorn ASGI server. Always start it this way:
+```bash
+cd backend
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
+**Why:** Python module imports require correct working directory. Running `python app/main.py` directly will fail with `ModuleNotFoundError: No module named 'app'` because Python doesn't know how to resolve relative imports. The `-m uvicorn` flag tells Python to run the module, which correctly resolves the package path.
+
+**DO NOT:**
+- Run from project root: `cd ..` then `python backend/app/main.py` — will fail
+- Use absolute paths without `-m` — will fail with import errors
+- Start multiple backend processes on the same port — use `lsof -i :8000` (macOS/Linux) or `netstat -ano | findstr :8000` (Windows) to check
+
+**Verify success:** `curl http://localhost:8000/health` should return `{"status":"ok"}` with HTTP 200.
+
+### Frontend environment setup (.env.local)
+Create `frontend/.env.local` with:
+```
+NEXT_PUBLIC_API_BASE=http://localhost:8000
+NEXT_PUBLIC_SUPABASE_URL=https://mock-project.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1vY2sLCJyb2xlIjoiYW9uIiwiaWF0IjoxNjAwMDAwMDAwLCJleHAiOjE2MzE1MzYwMDB9.mock-signature
+NEXT_PUBLIC_POSTHOG_KEY=phc_test
+```
+
+**Why:** Next.js requires these variables at build time (static export). The Supabase key must be a valid JWT format (header.payload.signature) — the value shown is a mock JWT token used for local dev. Frontend will throw `Invalid Supabase anonymous key format` if this doesn't match the expected token structure.
+
+**DO NOT:**
+- Commit `.env.local` — it's gitignored by design
+- Use simple placeholder strings like `"key"` for Supabase — JWT validation will fail
+
+### CORS configuration (port mapping)
+When frontend runs on a non-standard port (e.g., 3002, 3003, 3005 due to port conflicts), update `backend/.env`:
+```
+FRONTEND_ORIGINS=http://localhost:3002,http://localhost:3003,http://localhost:3005
+```
+
+**Why:** FastAPI's CORSMiddleware checks the `Origin` header against `allow_origins`. If the frontend port isn't listed, the browser blocks the response with "Failed to fetch" or "CORS policy: No 'Access-Control-Allow-Origin' header".
+
+**How to find the actual frontend port:**
+1. Start frontend: `npm run dev:frontend` from frontend directory
+2. Check startup output for port — Next.js logs "Local: http://localhost:PORT"
+3. If port X is in use, Next.js auto-allocates the next available port (3001, 3002, etc.)
+4. Update FRONTEND_ORIGINS in backend/.env to include that port
+5. Restart backend (uvicorn) to reload .env
+
+**Verify CORS is working:** 
+```bash
+curl -i -H "Origin: http://localhost:3002" http://localhost:8000/health
+```
+Response should include:
+```
+access-control-allow-origin: http://localhost:3002
+access-control-allow-credentials: true
+```
+
+### Port conflicts & cleanup
+If you see "Port X is in use by process Y", clean up hung processes:
+
+**Windows (PowerShell):**
+```powershell
+# Check which process owns port 8000
+netstat -ano | findstr :8000
+
+# Kill process by PID (replace PID with actual number)
+Stop-Process -Id PID -Force
+```
+
+**macOS/Linux:**
+```bash
+lsof -i :8000
+kill -9 PID
+```
+
+Always verify ports are free before starting servers:
+- Backend: port 8000
+- Frontend: port 3000–3010 (auto-allocated if ports taken)
+
+### Debugging failing requests
+
+**"Failed to fetch" or "Unable to connect to backend":**
+1. Verify backend is running: `curl http://localhost:8000/health`
+2. Check CORS headers: `curl -i -H "Origin: http://localhost:PORT" http://localhost:8000/health`
+3. If CORS headers missing, update FRONTEND_ORIGINS in backend/.env with frontend port
+
+**"Invalid Supabase anonymous key format":**
+1. Check frontend/.env.local has the mock JWT token (not a placeholder string)
+2. JWT format is `{header}.{payload}.{signature}` — each part is base64-encoded
+
+**"ModuleNotFoundError: No module named 'app'":**
+1. Ensure you're in the backend directory before running uvicorn
+2. Use `python -m uvicorn app.main:app` (not `python app/main.py`)
+
 ## Operational safety
 - Supabase: use ANON/public key only in frontend. Never introduce service_role keys.
 - PostHog: client key only in frontend; keep consent gating consistent and default-safe.
