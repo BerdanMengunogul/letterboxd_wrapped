@@ -53,6 +53,62 @@ async def search_tmdb_person(request: Request, name: str, role: str | None = Non
         raise HTTPException(status_code=500, detail=f"TMDB API error: {exc}") from exc
 
 
+@router.get("/api/tmdb/person/{person_id}")
+async def get_person_details(request: Request, person_id: int):
+    """Fetch detailed person information from TMDB including biography and filmography."""
+    if not person_id:
+        raise HTTPException(status_code=400, detail="Person ID is required")
+
+    session = request.app.state.aiohttp_session
+    try:
+        person_data = await tmdb_get(session, f"person/{person_id}")
+        if not person_data:
+            raise HTTPException(status_code=404, detail="Person not found")
+
+        filmography = await tmdb_get(session, f"person/{person_id}/movie_credits")
+
+        return {
+            "id": person_data.get("id"),
+            "name": person_data.get("name"),
+            "biography": person_data.get("biography", ""),
+            "birthday": person_data.get("birthday"),
+            "deathday": person_data.get("deathday"),
+            "gender": person_data.get("gender"),
+            "known_for_department": person_data.get("known_for_department"),
+            "place_of_birth": person_data.get("place_of_birth"),
+            "profile_path": person_data.get("profile_path"),
+            "popularity": person_data.get("popularity"),
+            "imdb_id": person_data.get("imdb_id"),
+            "also_known_as": person_data.get("also_known_as", []),
+            "filmography": {
+                "cast": [
+                    {
+                        "id": f.get("id"),
+                        "title": f.get("title"),
+                        "character": f.get("character"),
+                        "release_date": f.get("release_date"),
+                        "vote_average": f.get("vote_average"),
+                        "poster_path": f.get("poster_path"),
+                    }
+                    for f in filmography.get("cast", [])[:20] if f.get("poster_path")
+                ] if filmography else [],
+                "crew": [
+                    {
+                        "id": f.get("id"),
+                        "title": f.get("title"),
+                        "job": f.get("job"),
+                        "release_date": f.get("release_date"),
+                        "vote_average": f.get("vote_average"),
+                        "poster_path": f.get("poster_path"),
+                    }
+                    for f in filmography.get("crew", [])[:20] if f.get("poster_path")
+                ] if filmography else [],
+            },
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"TMDB API error: {exc}") from exc
+
+
 @router.get("/tmdb-proxy/{path:path}")
 async def tmdb_proxy(path: str, request: Request):
     """Proxy TMDB images to avoid CORS issues."""

@@ -81,7 +81,7 @@ const splitName = (full: string) => {
   return { first: parts.join(' '), last };
 };
 
-export const DirectorCard: React.FC<{ director: CountItem; rank: number }> = React.memo(function DirectorCard({ director, rank }) {
+export const DirectorCard: React.FC<{ director: CountItem; rank: number; onClick?: () => void }> = React.memo(function DirectorCard({ director, rank, onClick }) {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [imageLoading, setImageLoading] = useState(false);
   const [imageError, setImageError] = useState(false);
@@ -187,7 +187,8 @@ export const DirectorCard: React.FC<{ director: CountItem; rank: number }> = Rea
     <motion.div
       ref={cardRef}
       variants={itemVariants}
-      className="grid grid-cols-[56px_72px_1fr] items-center gap-4 p-5 bg-slate-800/60 border border-slate-700/60 rounded-xl hover:bg-slate-800/80 hover:border-slate-600/60 transition-all duration-200 shadow-lg min-h-[96px]"
+      onClick={onClick}
+      className={`grid grid-cols-[56px_72px_1fr] items-center gap-4 p-5 bg-slate-800/60 border border-slate-700/60 rounded-xl hover:bg-slate-800/80 hover:border-slate-600/60 transition-all duration-200 shadow-lg min-h-[96px] ${onClick ? 'cursor-pointer hover:scale-[1.02]' : ''}`}
     >
       <div className={`flex items-center justify-center w-12 h-12 rounded-full font-bold text-lg ${getRankColor(rank)}`}>
         #{rank}
@@ -237,7 +238,8 @@ export const ActorCard: React.FC<{
   rank: number;
   variant?: 'main' | 'small';
   topCount?: number;
-}> = React.memo(function ActorCard({ actor, rank, variant = 'small', topCount }) {
+  onClick?: () => void;
+}> = React.memo(function ActorCard({ actor, rank, variant = 'small', topCount, onClick }) {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [imageLoading, setImageLoading] = useState(false);
   const [imageError, setImageError] = useState(false);
@@ -333,7 +335,8 @@ export const ActorCard: React.FC<{
     return (
       <div
         ref={ref}
-        className="lg:col-span-2 flex items-center gap-4 md:gap-6 bg-gradient-to-r from-pink-500/20 to-rose-500/20 border border-pink-500/30 rounded-2xl p-6"
+        onClick={onClick}
+        className={`lg:col-span-2 flex items-center gap-4 md:gap-6 bg-gradient-to-r from-pink-500/20 to-rose-500/20 border border-pink-500/30 rounded-2xl p-6 transition-all duration-200 ${onClick ? 'cursor-pointer hover:bg-gradient-to-r hover:from-pink-500/30 hover:to-rose-500/30 hover:border-pink-500/50 hover:scale-[1.02]' : ''}`}
       >
         <div className="w-24 h-24 md:w-32 md:h-32 rounded-full overflow-hidden border-2 border-pink-400/40 bg-slate-700 flex-shrink-0">
           {imageLoading ? (
@@ -375,7 +378,7 @@ export const ActorCard: React.FC<{
   const pct = topCount ? Math.round(((actor.count ?? 0) / topCount) * 100) : 0;
 
   return (
-    <div ref={ref} className="flex items-center gap-3 bg-slate-800/60 border border-slate-600/40 rounded-xl p-3 md:p-4 min-h-[64px]">
+    <div ref={ref} onClick={onClick} className={`flex items-center gap-3 bg-slate-800/60 border border-slate-600/40 rounded-xl p-3 md:p-4 min-h-[64px] transition-all duration-200 ${onClick ? 'cursor-pointer hover:bg-slate-800/80 hover:border-slate-600/60 hover:scale-[1.02]' : ''}`}>
       <div className="flex-1 min-w-0">
         <div className="font-semibold text-sm md:text-base text-white line-clamp-1">
           #{rank} {actor.name}

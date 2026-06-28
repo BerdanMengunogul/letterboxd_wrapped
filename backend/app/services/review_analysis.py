@@ -164,7 +164,7 @@ def compute_review_metrics(reviews_df: pd.DataFrame) -> Dict[str, Any]:
     Returns a dict suitable for inclusion in the stats response.
     """
     if reviews_df.empty:
-        return {"total_reviews": 0, "reviews_with_text": 0}
+        return {"total_reviews": 0, "reviews_with_text": 0, "reviews": []}
 
     # --- Normalize columns ---
     df = reviews_df.copy()
@@ -197,7 +197,7 @@ def compute_review_metrics(reviews_df: pd.DataFrame) -> Dict[str, Any]:
 
     # Ensure review column exists
     if "review" not in df.columns:
-        return {"total_reviews": len(df), "reviews_with_text": 0}
+        return {"total_reviews": len(df), "reviews_with_text": 0, "reviews": []}
 
     # Drop rows with no review text
     df["review"] = df["review"].fillna("").astype(str).str.strip()
@@ -210,6 +210,7 @@ def compute_review_metrics(reviews_df: pd.DataFrame) -> Dict[str, Any]:
             "total_reviews": total_reviews,
             "reviews_with_text": 0,
             "review_rate": 0.0,
+            "reviews": [],
         }
 
     # --- Tokenize all review text ---
@@ -374,7 +375,21 @@ def compute_review_metrics(reviews_df: pd.DataFrame) -> Dict[str, Any]:
                     "text_preview": preview,
                 })
 
-    return {
+    # --- Build reviews array for frontend display ---
+    reviews_list = []
+    for _, row in with_text.iterrows():
+        reviews_list.append({
+            "title": str(row.get("title", "")).strip(),
+            "year": str(row.get("year", "")).strip(),
+            "text": str(row.get("review", "")).strip(),
+            "likes": int(row.get("like_count", 0)) if "like_count" in row and pd.notna(row.get("like_count")) else 0,
+            "rating": float(row["rating"]) if "rating" in row and pd.notna(row.get("rating")) else None,
+        })
+
+    import logging
+    logging.warning(f"[REVIEW_ANALYSIS] Building return dict with reviews_list length={len(reviews_list)}, reviews_with_text={reviews_with_text}")
+
+    result = {
         "total_reviews": total_reviews,
         "reviews_with_text": reviews_with_text,
         "review_rate": round((reviews_with_text / total_reviews) * 100, 1) if total_reviews > 0 else 0.0,
@@ -393,7 +408,10 @@ def compute_review_metrics(reviews_df: pd.DataFrame) -> Dict[str, Any]:
         "review_volume_by_year": volume_by_year,
         "avg_length_over_time": length_over_time,
         "most_reviewed_films": most_reviewed,
+        "reviews": reviews_list,
         "top_liked_reviews": top_liked_reviews,
         "total_review_likes": total_review_likes,
         "reviews_with_likes_data": reviews_with_likes_data,
     }
+    logging.warning(f"[REVIEW_ANALYSIS] Return dict keys: {list(result.keys())}")
+    return result

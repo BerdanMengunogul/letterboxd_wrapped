@@ -124,6 +124,21 @@ export async function searchPerson(name: string, role: 'director' | 'actor' = 'd
   }
 }
 
+// Fetch detailed person information from TMDB
+export async function getPersonDetails(personId: number) {
+  const url = `${API_BASE}/api/tmdb/person/${personId}`;
+  try {
+    const r = await fetch(url, { method: 'GET', headers: { 'Accept': 'application/json' } });
+    if (!r.ok) throw new Error(`Person details ${r.status}`);
+    const data = await r.json();
+    if (!data || typeof data !== 'object') throw new Error('Invalid response from person details');
+    return data;
+  } catch (error) {
+    const enhancedError = handleApiError(error, 'TMDB person details');
+    throw enhancedError;
+  }
+}
+
 // Poll a task until it reaches a terminal state (done | failed).
 async function pollTask(
   taskId: string,
