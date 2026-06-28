@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { getTmdbImageUrl } from "@/lib/analytics";
 
 /* =================================================================
    WRAPPED — neo-brutalist rebuild (WRAPMINAL visual language)
@@ -28,6 +29,13 @@ const T = {
 const SERIF = 'Georgia, "Times New Roman", serif';
 const MONO = 'ui-monospace, "Cascadia Code", "Courier New", monospace';
 const shadow = (n) => `${n}px ${n}px 0 ${T.ink}`;
+
+// Format rating with actual precision from data, remove trailing zeros
+const formatRating = (num) => {
+  const val = num ?? 0;
+  const rounded = Math.round(val * 100) / 100;
+  return rounded;
+};
 
 // Color palette for cycling through items
 const COLORS = [T.lime, T.amber, T.cyan, T.purple, T.red];
@@ -90,15 +98,10 @@ function Btn({ children, active, onClick, color = T.lime }) {
 /* ---------- nav ---------- */
 function Nav({ revealed, setRevealed }) {
   return (
-    <div className="flex items-center justify-between" style={{ padding: "18px 0 22px" }}>
+    <div className="flex items-center justify-center" style={{ padding: "18px 0 22px" }}>
       <div className="flex items-center" style={{ gap: 10 }}>
         <div style={{ width: 26, height: 26, background: T.lime, border: `2.5px solid ${T.ink}`, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: MONO, fontWeight: 700, fontSize: 12 }}>LB</div>
         <span style={{ fontFamily: MONO, fontWeight: 700, letterSpacing: "0.14em", fontSize: 13, color: T.ink }}>LETTERBOXD WRAPPED</span>
-      </div>
-      <div className="flex" style={{ gap: 8 }}>
-        <Btn active={revealed} color={T.cyan} onClick={() => setRevealed((v) => !v)}>{revealed ? "Hide" : "Reveal"}</Btn>
-        <Btn>Sample</Btn>
-        <Btn>Export SVG</Btn>
       </div>
     </div>
   );
@@ -107,7 +110,7 @@ function Nav({ revealed, setRevealed }) {
 /* ---------- hero ---------- */
 function Hero({ stats }) {
   const totalFilms = stats?.total_films ?? 0;
-  const avgRating = (stats?.average_rating ?? 0).toFixed(1);
+  const avgRating = formatRating(stats?.average_rating ?? 0);
   const daysWatched = stats?.days_watched ?? 0;
   const langCount = stats?.top_languages?.length ?? 0;
 
@@ -121,7 +124,7 @@ function Hero({ stats }) {
   return (
     <div className="grid" style={{ gridTemplateColumns: "1.25fr 1fr", gap: 14, marginBottom: 28 }}>
       <Box style={{ padding: "22px 26px 26px" }}>
-        <div style={{ fontFamily: SERIF, fontWeight: 700, fontSize: 62, lineHeight: 0.92, letterSpacing: "-0.02em", color: T.ink }}>
+        <div style={{ fontFamily: SERIF, fontWeight: 700, fontSize: 92, lineHeight: 0.92, letterSpacing: "-0.02em", color: T.ink }}>
           Film<br />Wrapped
         </div>
         <p style={{ fontFamily: MONO, fontSize: 11, color: T.muted, marginTop: 16, lineHeight: 1.6 }}>
@@ -193,7 +196,7 @@ function CardHoverInfo({ cardType, data, stats }) {
               <div style={{ fontFamily: MONO, fontSize: 9, color: T.muted, marginTop: 4, lineHeight: 1.4 }}>{f.text?.slice(0, 60)}...</div>
             ) : (
               <div style={{ fontFamily: MONO, fontSize: 9, color: T.muted, marginTop: 2 }}>
-                {f.year || "—"} · ★ {(f.rating ?? 0).toFixed(1)}
+                {f.year || "—"} · ★ {formatRating(f.rating ?? 0)}
               </div>
             )}
           </div>
@@ -203,6 +206,86 @@ function CardHoverInfo({ cardType, data, stats }) {
         <div style={{ fontFamily: MONO, fontSize: 9, color: T.muted, marginTop: 10 }}>+ more in your diary</div>
       )}
     </Box>
+  );
+}
+
+function DirectorProfileModal({ director, onClose, stats }) {
+  const [closeHover, setCloseHover] = useState(false);
+  const profileUrl = director?.profile_path ? `https://image.tmdb.org/t/p/h632${director.profile_path}` : null;
+
+  const films = (stats?.all_films || [])
+    .filter(f => f.director && f.director.toLowerCase() === director.name.toLowerCase() && f.rating !== null)
+    .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+
+  return (
+    <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(16,15,12,0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100, padding: 24 }}>
+      <Box onClick={(e) => e.stopPropagation()} sh={8} style={{ maxWidth: 900, width: "100%", maxHeight: "90vh", padding: 0, overflow: "hidden", display: "flex", flexDirection: "column" }}>
+        <div style={{ display: "flex", gap: 24, padding: "26px", overflowY: "auto", flex: 1 }}>
+          <div style={{ flexShrink: 0 }}>
+            {profileUrl && (
+              <img src={profileUrl} alt={director.name} style={{ width: 280, aspectRatio: "9/12", objectFit: "cover", border: `2.5px solid ${T.ink}`, boxShadow: shadow(4) }} onError={(e) => e.target.style.display = "none"} />
+            )}
+          </div>
+          <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
+            <div style={{ fontFamily: SERIF, fontWeight: 700, fontSize: 36, color: T.ink, marginBottom: 12, lineHeight: 1.2 }}>{director.name || "—"}</div>
+            <div style={{ fontFamily: MONO, fontSize: 12, color: T.muted, marginBottom: 24 }}>
+              {director.count} film{director.count !== 1 ? "s" : ""} · {director.avg_rating ? `★ ${formatRating(director.avg_rating ?? 0)} avg` : ""}
+            </div>
+            <div style={{ fontFamily: MONO, fontSize: 11, color: T.muted, marginBottom: 20 }}>{films.length} films in your diary</div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12, flex: 1 }}>
+              {films.slice(0, 12).map((f, i) => {
+                const [posterHover, setPosterHover] = useState(false);
+                return (
+                  <div key={i} style={{ display: "flex", flexDirection: "column" }}>
+                    {f.poster_path ? (
+                      <div onMouseEnter={() => setPosterHover(true)} onMouseLeave={() => setPosterHover(false)} style={{ position: "relative", aspectRatio: "2/3", background: getColor(i), border: `2.5px solid ${T.ink}`, overflow: "hidden", marginBottom: 8 }}>
+                        <img src={`https://image.tmdb.org/t/p/w342${f.poster_path}`} alt={f.title} style={{ width: "100%", height: "100%", objectFit: "cover" }} onError={(e) => e.target.style.display = "none"} />
+                        <div style={{ position: "absolute", top: 4, right: 4, background: T.lime, border: `1.5px solid ${T.ink}`, fontFamily: MONO, fontWeight: 700, fontSize: 11, padding: "2px 6px", color: T.ink, opacity: posterHover ? 1 : 0, transform: posterHover ? "scale(1)" : "scale(0.8)", transition: "all 120ms", transformOrigin: "top right" }}>
+                          ★ {formatRating(f.rating ?? 0)}
+                        </div>
+                      </div>
+                    ) : (
+                      <Box bg={getColor(i)} sh={2} style={{ height: "100%", aspectRatio: "2/3", display: "flex", alignItems: "flex-end", padding: 10, marginBottom: 8 }}>
+                        <div style={{ fontFamily: SERIF, fontWeight: 700, fontSize: 11, color: T.ink, lineHeight: 1.2 }}>{f.title || "—"}</div>
+                      </Box>
+                    )}
+                    <div style={{ fontFamily: SERIF, fontWeight: 700, fontSize: 11, color: T.ink, lineHeight: 1.2, marginBottom: 3 }}>{f.title || "—"}</div>
+                    <div style={{ fontFamily: MONO, fontSize: 8.5, color: T.muted }}>{f.year || "—"}</div>
+                  </div>
+                );
+              })}
+            </div>
+            {films.length > 12 && (
+              <div style={{ fontFamily: MONO, fontSize: 9, color: T.muted, marginTop: 10 }}>+ {films.length - 12} more films</div>
+            )}
+          </div>
+        </div>
+        <div style={{ padding: "16px 26px", borderTop: `2.5px solid ${T.ink}`, background: T.paper }}>
+          <button
+            onClick={onClose}
+            onMouseEnter={() => setCloseHover(true)}
+            onMouseLeave={() => setCloseHover(false)}
+            style={{
+              fontFamily: MONO,
+              fontSize: 11,
+              fontWeight: 700,
+              letterSpacing: "0.1em",
+              textTransform: "uppercase",
+              padding: "8px 11px",
+              border: `2px solid ${T.ink}`,
+              background: closeHover ? T.amber : T.lime,
+              color: T.ink,
+              cursor: "pointer",
+              boxShadow: closeHover ? shadow(3) : shadow(2),
+              transform: closeHover ? "translate(-1px,-1px)" : "none",
+              transition: "all 90ms",
+            }}
+          >
+            Close
+          </button>
+        </div>
+      </Box>
+    </div>
   );
 }
 
@@ -260,7 +343,7 @@ function CardModal({ cardInfo, onClose, stats }) {
                   style={{ position: "relative", marginBottom: 10, aspectRatio: "2/3", background: getColor(i), border: `2.5px solid ${T.ink}`, overflow: "hidden", cursor: "pointer" }}>
                   <img src={`https://image.tmdb.org/t/p/w342${f.poster_path}`} alt={f.title} style={{ width: "100%", height: "100%", objectFit: "cover" }} onError={(e) => e.target.style.display = "none"} />
                   <div style={{ position: "absolute", top: 8, right: 8, background: T.lime, border: `2px solid ${T.ink}`, fontFamily: MONO, fontWeight: 700, fontSize: 13, padding: "4px 8px", color: T.ink, opacity: posterHover ? 1 : 0, transform: posterHover ? "scale(1)" : "scale(0.8)", transition: "all 120ms", transformOrigin: "top right" }}>
-                    ★ {(f.rating ?? 0).toFixed(1)}
+                    ★ {formatRating(f.rating ?? 0)}
                   </div>
                 </div>
               ) : (
@@ -272,7 +355,7 @@ function CardModal({ cardInfo, onClose, stats }) {
                     <div style={{ fontFamily: SERIF, fontWeight: 700, fontSize: 14, color: T.ink, lineHeight: 1.2 }}>{f.title || "—"}</div>
                   </Box>
                   <div style={{ position: "absolute", top: 8, right: 8, background: T.lime, border: `2px solid ${T.ink}`, fontFamily: MONO, fontWeight: 700, fontSize: 13, padding: "4px 8px", color: T.ink, opacity: posterHover ? 1 : 0, transform: posterHover ? "scale(1)" : "scale(0.8)", transition: "all 120ms", transformOrigin: "top right", zIndex: 10 }}>
-                    ★ {(f.rating ?? 0).toFixed(1)}
+                    ★ {formatRating(f.rating ?? 0)}
                   </div>
                 </div>
               )}
@@ -300,15 +383,16 @@ function WrappedCards({ stats }) {
   const reviewCount = stats?.review_analysis?.total_reviews || 0;
 
   const cards = [
-    ["TOP DIRECTOR", topDirector?.name || "—", topDirector ? `${topDirector.count} films · ${(topDirector.avg_rating ?? 0).toFixed(1)} avg` : "—", T.lime, "director", topDirector],
+    ["TOP DIRECTOR", topDirector?.name || "—", topDirector ? `${topDirector.count} films · ${formatRating(topDirector.avg_rating ?? 0)} avg` : "—", T.lime, "director", topDirector],
     ["TOP GENRE", topGenre?.name || "—", topGenre ? `${topGenre.count} of ${stats.total_films} films` : "—", T.cyan, "genre", topGenre],
     ["PEAK DECADE", peakDecade?.decade || "—", peakDecade ? `${peakDecade.count} films from these years` : "—", T.amber, "decade", peakDecade],
-    ["TOP ACTOR", topActor?.name || "—", topActor ? `★ ${(topActor.avg_rating ?? 0).toFixed(1)} across ${topActor.count} films` : "—", T.purple, "actor", topActor],
+    ["TOP ACTOR", topActor?.name || "—", topActor ? `★ ${formatRating(topActor.avg_rating ?? 0)} across ${topActor.count} films` : "—", T.purple, "actor", topActor],
     ["AVG RUNTIME", `${avgRuntime} min`, "feature-length comfort zone", T.lime, null, null],
     ["REVIEWS", `${reviewCount} written`, "see breakdown below", T.cyan, "reviews", null],
   ];
   const [h, setH] = useState(null);
   const [sel, setSel] = useState(null);
+  const [directorProfile, setDirectorProfile] = useState(null);
 
   return (
     <section style={{ marginBottom: 28 }}>
@@ -316,10 +400,18 @@ function WrappedCards({ stats }) {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 14 }}>
         {cards.map(([l, v, c, col, cardType, data], i) => {
           const isActive = sel && sel[0] === cardType && sel[1] === data;
+          const handleCardClick = () => {
+            if (!cardType) return;
+            if (cardType === "director") {
+              setDirectorProfile(data);
+            } else {
+              setSel([cardType, data, l, v]);
+            }
+          };
           return (
           <div key={l} className="relative" onMouseEnter={() => setH(i)} onMouseLeave={() => setH(null)} style={{ display: "flex", zIndex: h === i ? 10 : 1, position: "relative" }}>
             <Box bg={h === i && !isActive ? T.paper : col} sh={isActive ? 4 : (h === i ? 3 : 2)}
-              onClick={() => cardType && setSel([cardType, data, l, v])}
+              onClick={handleCardClick}
               style={{
                 width: "100%",
                 padding: "24px 22px 26px",
@@ -341,7 +433,7 @@ function WrappedCards({ stats }) {
                 <div style={{ fontFamily: MONO, fontSize: 10.5, color: T.ink, opacity: h === i || isActive ? 1 : 0.75, transition: "opacity 110ms" }}>{c}</div>
                 {cardType && (h === i || isActive) && (
                   <div style={{ fontFamily: MONO, fontSize: 9, color: T.lime, marginTop: 10, fontWeight: 700, opacity: 0, animation: "fadeIn 200ms 80ms forwards" }}>
-                    {isActive ? "✓ ACTIVE · CLICK AGAIN TO VIEW ALL" : "▸ CLICK TO VIEW ALL"}
+                    {cardType === "director" ? "▸ VIEW PROFILE" : (isActive ? "✓ ACTIVE · CLICK AGAIN TO VIEW ALL" : "▸ CLICK TO VIEW ALL")}
                   </div>
                 )}
               </div>
@@ -365,6 +457,7 @@ function WrappedCards({ stats }) {
           to { opacity: 1; transform: translateY(0); }
         }
       `}</style>
+      {directorProfile && <DirectorProfileModal director={directorProfile} onClose={() => setDirectorProfile(null)} stats={stats} />}
       {sel && <CardModal cardInfo={sel} onClose={() => setSel(null)} stats={stats} />}
     </section>
   );
@@ -373,31 +466,51 @@ function WrappedCards({ stats }) {
 /* ---------- rating outliers (brutalist posters) ---------- */
 function Poster({ f, flip, onClick, isActive }) {
   const [h, setH] = useState(false);
-  const diff = ((f.your_rating ?? 0) - (f.average_rating ?? 0)).toFixed(1);
+  const [imgError, setImgError] = useState(false);
+  const diff = formatRating((f.your_rating ?? 0) - (f.average_rating ?? 0));
   const col = getColor(f._index);
+  const posterUrl = f.poster_path ? getTmdbImageUrl(f.poster_path, 'w300') : null;
 
   return (
     <div className="relative" onMouseEnter={() => setH(true)} onMouseLeave={() => setH(false)} onClick={onClick} style={{ cursor: "pointer" }}>
-      <Box bg={col} sh={isActive ? 8 : (h ? 6 : 3)}
+      <div style={{ fontFamily: SERIF, fontWeight: 700, fontSize: 13, color: T.ink, marginBottom: 6, lineHeight: 1.2, minHeight: "2.6em" }}>{f.title || "—"}</div>
+      <Box bg="transparent" sh={isActive ? 8 : (h ? 6 : 3)}
         style={{
           padding: "12px 12px 14px",
           display: "flex",
           flexDirection: "column",
           justifyContent: "space-between",
+          aspectRatio: posterUrl && !imgError ? "3/4" : "auto",
           transform: isActive ? "scale(1.03) translate(-2px,-2px)" : (h ? "scale(1.02) translate(-2px,-2px)" : "scale(1)"),
           transition: "all 140ms cubic-bezier(0.2, 0.7, 0.3, 1)",
-          borderColor: isActive ? "rgba(174, 230, 62, 0.8)" : "inherit",
+          borderColor: isActive ? "rgba(174, 230, 62, 0.8)" : "transparent",
           borderWidth: "2.5px",
           boxShadow: isActive ? `${shadow(8)}, 0 0 0 2px rgba(174, 230, 62, 0.25)` : undefined,
+          position: "relative",
+          overflow: "hidden",
         }}>
-        <div className="flex justify-between items-start">
-          <div style={{ opacity: isActive ? 1 : 0, transform: isActive ? "scale(1)" : "scale(0.8)", transition: "all 120ms", fontSize: 11, fontFamily: MONO, fontWeight: 700, color: T.lime }}>✓</div>
-          <span style={{ background: T.lime, color: T.ink, fontFamily: MONO, fontSize: 11, fontWeight: 700, padding: "3px 7px" }}>+{diff}</span>
-        </div>
-        <div>
-          <div style={{ fontFamily: SERIF, fontWeight: 700, fontSize: 16, color: T.ink, lineHeight: 1.15, marginBottom: 8 }}>{f.title || "—"}</div>
-          <div style={{ fontFamily: MONO, fontSize: 10.5, color: T.ink, fontWeight: 700, opacity: h || isActive ? 1 : 0, transform: (h || isActive) ? "scale(1)" : "scale(0.8)", transition: "all 120ms", transformOrigin: "left" }}>★ {(f.your_rating ?? 0).toFixed(1)} vs avg {(f.average_rating ?? 0).toFixed(1)}</div>
-        </div>
+        {posterUrl && !imgError ? (
+          <>
+            <img
+              src={posterUrl}
+              alt={f.title || "Film poster"}
+              onError={() => setImgError(true)}
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+                opacity: 1,
+                transition: "opacity 140ms",
+              }}
+            />
+            <div style={{ position: "absolute", top: 12, right: 12, zIndex: 10, background: T.lime, color: T.ink, padding: "8px 12px", fontFamily: MONO, fontSize: 10, fontWeight: 700, opacity: h || isActive ? 1 : 0, transition: "opacity 120ms" }}>
+              <div>★ {formatRating(f.your_rating ?? 0)}</div>
+              <div style={{ fontSize: 9, marginTop: 2, opacity: 0.8 }}>avg {f.average_rating != null ? formatRating(f.average_rating) : "—"}</div>
+            </div>
+          </>
+        ) : null}
       </Box>
       {(h || isActive) && (
         <Box sh={5} style={{ position: "absolute", top: 0, [flip ? "right" : "left"]: "calc(100% + 10px)", width: 210, padding: 13, zIndex: 40, animation: "slideIn 200ms cubic-bezier(0.2, 0.7, 0.3, 1)" }}>
@@ -406,12 +519,12 @@ function Poster({ f, flip, onClick, isActive }) {
           <div className="flex items-center justify-between" style={{ marginTop: 10, fontFamily: MONO, fontSize: 10 }}>
             <span style={{ color: T.muted }}>YOU</span>
             <div style={{ flex: 1, height: 7, border: `1.5px solid ${T.ink}`, margin: "0 8px" }}><div style={{ width: "100%", height: "100%", background: T.lime }} /></div>
-            <span style={{ color: T.ink, fontWeight: 700 }}>{(f.your_rating ?? 0).toFixed(1)}</span>
+            <span style={{ color: T.ink, fontWeight: 700 }}>{formatRating(f.your_rating ?? 0)}</span>
           </div>
           <div className="flex items-center justify-between" style={{ marginTop: 4, fontFamily: MONO, fontSize: 10 }}>
             <span style={{ color: T.muted }}>AVG</span>
-            <div style={{ flex: 1, height: 7, border: `1.5px solid ${T.ink}`, margin: "0 8px" }}><div style={{ width: `${Math.min((f.average_rating ?? 0) / 5 * 100, 100)}%`, height: "100%", background: T.muted }} /></div>
-            <span style={{ color: T.ink, fontWeight: 700 }}>{(f.average_rating ?? 0).toFixed(1)}</span>
+            <div style={{ flex: 1, height: 7, border: `1.5px solid ${T.ink}`, margin: "0 8px" }}><div style={{ width: `${f.average_rating != null ? Math.min((f.average_rating / 5) * 100, 100) : 0}%`, height: "100%", background: T.muted }} /></div>
+            <span style={{ color: T.ink, fontWeight: 700 }}>{f.average_rating != null ? formatRating(f.average_rating) : "—"}</span>
           </div>
           {f.review && <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 12, color: T.ink, marginTop: 10, paddingLeft: 8, borderLeft: `3px solid ${T.ink}` }}>"{f.review}"</div>}
           <div style={{ fontFamily: MONO, fontSize: 9, color: T.muted, marginTop: 10 }}>{isActive ? "VIEWING ✓" : "CLICK FOR FULL CARD →"}</div>
@@ -429,24 +542,48 @@ function Poster({ f, flip, onClick, isActive }) {
 
 function FilmModal({ f, onClose }) {
   const col = getColor(f._index);
-  const diff = ((f.your_rating ?? 0) - (f.average_rating ?? 0)).toFixed(1);
+  const diff = formatRating((f.your_rating ?? 0) - (f.average_rating ?? 0));
   const [h, setH] = useState(false);
+  const [imgError, setImgError] = useState(false);
+  const posterUrl = f.poster_path ? getTmdbImageUrl(f.poster_path, 'w342') : null;
 
   return (
     <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(16,15,12,0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100, padding: 24 }}>
       <Box onClick={(e) => e.stopPropagation()} sh={8} style={{ maxWidth: 420, width: "100%", padding: 26 }} onMouseEnter={() => setH(true)} onMouseLeave={() => setH(false)}>
         <div className="flex items-start" style={{ gap: 16 }}>
-          <Box bg={col} sh={3} style={{ width: 84, aspectRatio: "3/4", padding: 8, display: "flex", alignItems: "flex-end", flexShrink: 0 }}>
-            <span style={{ fontFamily: SERIF, fontWeight: 700, fontSize: 13, lineHeight: 1.1 }}>{f.title || "—"}</span>
+          <Box bg="transparent" sh={3} style={{ width: 90, aspectRatio: "3/4", padding: 8, display: "flex", alignItems: "flex-end", flexShrink: 0, position: "relative", overflow: "hidden" }}>
+            {posterUrl && !imgError ? (
+              <img
+                src={posterUrl}
+                alt={f.title || "Film poster"}
+                onError={() => setImgError(true)}
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  width: "100%",
+                  height: "100%",
+                  objectFit: "cover",
+                }}
+              />
+            ) : null}
           </Box>
           <div style={{ flex: 1 }}>
-            <div style={{ fontFamily: SERIF, fontWeight: 700, fontSize: 22, color: T.ink }}>{f.title || "—"}</div>
-            <div style={{ fontFamily: MONO, fontSize: 10.5, color: T.muted, marginBottom: 8 }}>{f.release_year || "—"} · DIR. {(f.director || "—").toUpperCase()}</div>
-            <span style={{ background: T.lime, border: `2px solid ${T.ink}`, fontFamily: MONO, fontSize: 11, fontWeight: 700, padding: "2px 8px", opacity: h ? 1 : 0, transform: h ? "scale(1)" : "scale(0.8)", transition: "all 120ms", transformOrigin: "left", display: "inline-block" }}>★ {(f.your_rating ?? 0).toFixed(1)} · +{diff} VS AVG</span>
+            <div style={{ fontFamily: SERIF, fontWeight: 700, fontSize: 20, color: T.ink, marginBottom: 2 }}>{f.title || "—"}</div>
+            <div style={{ fontFamily: MONO, fontSize: 9.5, color: T.muted, marginBottom: 12 }}>— {f.director || "—"} · {f.year || "—"}</div>
+            <div className="flex items-center justify-between" style={{ marginBottom: 8, fontFamily: MONO, fontSize: 9.5 }}>
+              <span style={{ color: T.muted }}>YOU</span>
+              <div style={{ flex: 1, height: 6, border: `1.5px solid ${T.ink}`, margin: "0 8px", position: "relative" }}><div style={{ width: `${Math.min((f.your_rating ?? 0) / 5 * 100, 100)}%`, height: "100%", background: T.lime }} /></div>
+              <span style={{ color: T.ink, fontWeight: 700, minWidth: 28 }}>{formatRating(f.your_rating ?? 0)}</span>
+            </div>
+            <div className="flex items-center justify-between" style={{ fontFamily: MONO, fontSize: 9.5 }}>
+              <span style={{ color: T.muted }}>AVG</span>
+              <div style={{ flex: 1, height: 6, border: `1.5px solid ${T.ink}`, margin: "0 8px", position: "relative" }}><div style={{ width: `${f.average_rating != null ? Math.min((f.average_rating / 5) * 100, 100) : 0}%`, height: "100%", background: T.muted }} /></div>
+              <span style={{ color: T.ink, fontWeight: 700, minWidth: 28 }}>{f.average_rating != null ? formatRating(f.average_rating) : "—"}</span>
+            </div>
           </div>
         </div>
         <div className="grid grid-cols-3" style={{ gap: 10, marginTop: 18 }}>
-          {[["RUNTIME", `${f.runtime || "—"} min`], ["LANGUAGE", f.language || "—"], ["RATED", `${(f.your_rating ?? 0).toFixed(1)} / 5`]].map(([k, v]) => (
+          {[["RUNTIME", `${f.runtime || "—"} min`], ["LANGUAGE", f.language || "—"], ["RATED", `${formatRating(f.your_rating ?? 0)} / 5`]].map(([k, v]) => (
             <Box key={k} bg={T.paper} sh={0} style={{ padding: "8px 10px" }}>
               <Label style={{ fontSize: 8.5 }}>{k}</Label>
               <div style={{ fontFamily: MONO, fontSize: 12, color: T.ink, marginTop: 3 }}>{v}</div>
@@ -487,7 +624,7 @@ function Outliers({ stats }) {
     <section style={{ marginBottom: 28 }}>
       <div style={{ marginBottom: 14 }}>
         <div style={{ fontFamily: SERIF, fontWeight: 700, fontSize: 24, color: T.ink, marginBottom: 6 }}>Your Rating Outliers</div>
-        <div style={{ fontFamily: MONO, fontSize: 11, color: T.muted, marginBottom: 14 }}>Your average: ★ {avgRating.toFixed(2)} across {ratedFilms.length} films</div>
+        <div style={{ fontFamily: MONO, fontSize: 11, color: T.muted, marginBottom: 14 }}>Your average: ★ {formatRating(avgRating)} across {ratedFilms.length} films</div>
         <div className="flex" style={{ gap: 8 }}>
           <Btn active={mode === "higher"} color={T.lime} onClick={() => setMode("higher")}>Rated Higher</Btn>
           <Btn active={mode === "lower"} color={T.cyan} onClick={() => setMode("lower")}>Rated Lower</Btn>
@@ -501,9 +638,65 @@ function Outliers({ stats }) {
   );
 }
 
+function DecadeModal({ decade, films, onClose, stats }) {
+  const [closeHover, setCloseHover] = useState(false);
+
+  return (
+    <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(16,15,12,0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100, padding: 24 }}>
+      <Box onClick={(e) => e.stopPropagation()} sh={8} style={{ maxWidth: 900, width: "100%", maxHeight: "90vh", padding: 26, overflowY: "auto", position: "relative" }}>
+        <button
+          onClick={onClose}
+          onMouseEnter={() => setCloseHover(true)}
+          onMouseLeave={() => setCloseHover(false)}
+          style={{ position: "absolute", top: 16, right: 16, width: 32, height: 32, border: `2.5px solid ${T.ink}`, background: closeHover ? T.red : T.lime, fontFamily: SERIF, fontSize: 20, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", padding: 0, lineHeight: 1, transform: closeHover ? "scale(1.15) translate(-2px,-2px)" : "scale(1)", transition: "all 120ms", boxShadow: closeHover ? shadow(5) : shadow(2) }}>×</button>
+        <div style={{ fontFamily: SERIF, fontWeight: 700, fontSize: 28, color: T.ink, marginBottom: 8 }}>Films from {decade}s</div>
+        <div style={{ fontFamily: MONO, fontSize: 11, color: T.muted, marginBottom: 20 }}>{films.length} films watched</div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 16 }}>
+          {films.slice(0, 60).map((f, i) => {
+            const [posterHover, setPosterHover] = useState(false);
+            return (
+            <div key={i} style={{ display: "flex", flexDirection: "column" }}>
+              {f.poster_path ? (
+                <div
+                  onMouseEnter={() => setPosterHover(true)}
+                  onMouseLeave={() => setPosterHover(false)}
+                  style={{ position: "relative", marginBottom: 10, aspectRatio: "2/3", background: getColor(i), border: `2.5px solid ${T.ink}`, overflow: "hidden", cursor: "pointer" }}>
+                  <img src={`https://image.tmdb.org/t/p/w342${f.poster_path}`} alt={f.title} style={{ width: "100%", height: "100%", objectFit: "cover" }} onError={(e) => e.target.style.display = "none"} />
+                  <div style={{ position: "absolute", top: 8, right: 8, background: T.lime, border: `2px solid ${T.ink}`, fontFamily: MONO, fontWeight: 700, fontSize: 13, padding: "4px 8px", color: T.ink, opacity: posterHover ? 1 : 0, transform: posterHover ? "scale(1)" : "scale(0.8)", transition: "all 120ms", transformOrigin: "top right" }}>
+                    ★ {formatRating(f.rating ?? 0)}
+                  </div>
+                </div>
+              ) : (
+                <div
+                  onMouseEnter={() => setPosterHover(true)}
+                  onMouseLeave={() => setPosterHover(false)}
+                  style={{ position: "relative", marginBottom: 10, aspectRatio: "2/3" }}>
+                  <Box bg={getColor(i)} sh={3} style={{ height: "100%", display: "flex", alignItems: "flex-end", padding: 12, position: "relative" }}>
+                    <div style={{ fontFamily: SERIF, fontWeight: 700, fontSize: 14, color: T.ink, lineHeight: 1.2 }}>{f.title || "—"}</div>
+                  </Box>
+                  <div style={{ position: "absolute", top: 8, right: 8, background: T.lime, border: `2px solid ${T.ink}`, fontFamily: MONO, fontWeight: 700, fontSize: 13, padding: "4px 8px", color: T.ink, opacity: posterHover ? 1 : 0, transform: posterHover ? "scale(1)" : "scale(0.8)", transition: "all 120ms", transformOrigin: "top right", zIndex: 10 }}>
+                    ★ {formatRating(f.rating ?? 0)}
+                  </div>
+                </div>
+              )}
+              <div style={{ fontFamily: SERIF, fontWeight: 700, fontSize: 12, color: T.ink, lineHeight: 1.3, marginBottom: 4 }}>{f.title || "—"}</div>
+              <div style={{ fontFamily: MONO, fontSize: 9.5, color: T.muted }}>
+                {f.year || "—"} {f.director && `· ${f.director}`}
+              </div>
+            </div>
+            );
+          })}
+        </div>
+        {films.length > 60 && <div style={{ fontFamily: MONO, fontSize: 10, color: T.muted, marginTop: 16 }}>+ {films.length - 60} more</div>}
+      </Box>
+    </div>
+  );
+}
+
 /* ---------- film history (line + info tooltip) ---------- */
 function FilmHistory({ stats }) {
   const [hi, setHi] = useState(null);
+  const [selectedDecade, setSelectedDecade] = useState(null);
   const history = (stats?.decades || []).map(d => [d.decade, d.count]);
   const W = 640, H = 210, pad = 34;
   const maxV = Math.max(...history.map(([, v]) => v), 1);
@@ -512,9 +705,20 @@ function FilmHistory({ stats }) {
   const path = history.map(([, v], i) => `${i === 0 ? "M" : "L"} ${x(i)} ${y(v)}`).join(" ");
   const gridLines = [0, Math.round(maxV * 0.25), Math.round(maxV * 0.5), Math.round(maxV * 0.75), maxV];
 
+  const getFilmsForDecade = (decade) => {
+    const startYear = parseInt(decade);
+    const endYear = startYear + 9;
+    return (stats?.all_films || [])
+      .filter(f => {
+        const year = parseInt(f.year);
+        return !isNaN(year) && year >= startYear && year <= endYear;
+      })
+      .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+  };
+
   return (
     <section style={{ marginBottom: 28 }}>
-      <Eyebrow note={`${history.length} decades on screen`} info="Each point is a release decade. Height = how many films you logged from that era. Hover a point for the exact count.">film history</Eyebrow>
+      <Eyebrow note={`${history.length} decades on screen`} info="Each point is a release decade. Height = how many films you logged from that era. Hover a point or click a decade button below to view films from that era.">film history</Eyebrow>
       <Box style={{ padding: "18px 20px" }}>
         <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%" }} onMouseLeave={() => setHi(null)}>
           {gridLines.map((g) => (
@@ -525,7 +729,7 @@ function FilmHistory({ stats }) {
           ))}
           {history.length > 1 && <path d={path} fill="none" stroke={T.ink} strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />}
           {history.map(([d, v], i) => (
-            <g key={d} onMouseEnter={() => setHi(i)} style={{ cursor: "pointer" }}>
+            <g key={d} onMouseEnter={() => setHi(i)} style={{ cursor: "pointer" }} onClick={() => setSelectedDecade(d)}>
               <rect x={x(i) - 18} y={0} width={36} height={H} fill="transparent" />
               <rect x={x(i) - (hi === i ? 6 : 4)} y={y(v) - (hi === i ? 6 : 4)} width={hi === i ? 12 : 8} height={hi === i ? 12 : 8} fill={hi === i ? T.lime : T.card} stroke={T.ink} strokeWidth="2.5" />
               <text x={x(i)} y={H - 10} fontSize="9" fontFamily={MONO} fill={hi === i ? T.ink : T.muted} fontWeight={hi === i ? 700 : 400} textAnchor="middle">{d}</text>
@@ -539,6 +743,42 @@ function FilmHistory({ stats }) {
           ))}
         </svg>
       </Box>
+      <div style={{ marginTop: 14, display: "flex", gap: 6, flexWrap: "wrap" }}>
+        {(stats?.decades || []).map(d => {
+          const isActive = selectedDecade === d.decade;
+          return (
+            <button
+              key={d.decade}
+              onClick={() => setSelectedDecade(d.decade)}
+              style={{
+                fontFamily: MONO,
+                fontSize: 10.5,
+                fontWeight: 700,
+                letterSpacing: "0.1em",
+                textTransform: "uppercase",
+                padding: "6px 11px",
+                border: `2px solid ${T.ink}`,
+                background: isActive ? T.lime : T.card,
+                color: T.ink,
+                cursor: "pointer",
+                boxShadow: isActive ? shadow(3) : shadow(2),
+                transform: isActive ? "translate(-1px,-1px)" : "none",
+                transition: "all 90ms",
+              }}
+            >
+              {d.decade}s
+            </button>
+          );
+        })}
+      </div>
+      {selectedDecade && (
+        <DecadeModal
+          decade={selectedDecade}
+          films={getFilmsForDecade(selectedDecade)}
+          onClose={() => setSelectedDecade(null)}
+          stats={stats}
+        />
+      )}
     </section>
   );
 }
@@ -595,7 +835,7 @@ function LangModal({ lang, count, films, color, onClose }) {
                 <span style={{ fontFamily: SERIF, fontWeight: 700, fontSize: 14, color: T.ink }}>{f.title || "—"}</span>
                 <span style={{ fontFamily: MONO, fontSize: 10, color: T.muted, marginLeft: 8 }}>{f.release_year || "—"}</span>
               </div>
-              <span style={{ fontFamily: MONO, fontSize: 12, fontWeight: 700, color: T.ink }}>{(f.your_rating ?? 0).toFixed(1)}★</span>
+              <span style={{ fontFamily: MONO, fontSize: 12, fontWeight: 700, color: T.ink }}>{formatRating(f.your_rating ?? 0)}★</span>
             </div>
           ))}
           {count > films.length && (
