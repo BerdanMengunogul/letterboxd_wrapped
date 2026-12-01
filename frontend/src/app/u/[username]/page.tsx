@@ -9,7 +9,11 @@ import { yearOgImagePath, yearShareDescription, yearShareTitle, type YearShareSt
 
 export const dynamicParams = false;
 
-const SITE_URL = 'https://movieswrapped.com';
+function siteUrl(): string {
+  const vercel = process.env.VERCEL_URL;
+  if (vercel) return `https://${vercel}`;
+  return 'https://movieswrapped.com';
+}
 
 function storeDir(): string {
   return path.join(process.cwd(), '../backend/data/year_wrapped/2026');
@@ -60,14 +64,15 @@ export async function generateMetadata({
   const title = yearShareTitle(stats);
   const description = yearShareDescription(stats);
   const image = yearOgImagePath(username);
+  const site = siteUrl();
   return {
-    metadataBase: new URL(SITE_URL),
+    metadataBase: new URL(site),
     title,
     description,
     alternates: { canonical: `/u/${username}` },
     openGraph: {
       type: 'website',
-      url: `${SITE_URL}/u/${username}`,
+      url: `${site}/u/${username}`,
       siteName: 'Movies Wrapped',
       title,
       description,
