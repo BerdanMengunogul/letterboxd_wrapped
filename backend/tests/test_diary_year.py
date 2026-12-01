@@ -243,7 +243,7 @@ def test_rss_fallback_uses_watch_date_rating_and_rewatch_when_html_is_blocked():
     assert payload["stats"]["rewatch_count"] == 1
 
 
-def test_rss_feed_at_the_cap_is_marked_partial():
+def test_a_full_profile_feed_is_marked_partial():
     rows = "".join(
         RSS_ITEM.format(
             title=f"Film {n}",
