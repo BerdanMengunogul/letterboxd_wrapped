@@ -1,5 +1,6 @@
 {
   "framework": null,
+  "cleanUrls": true,
   "installCommand": "npm ci --prefix frontend",
   "buildCommand": "npm run build --prefix frontend",
   "outputDirectory": "frontend/out",
