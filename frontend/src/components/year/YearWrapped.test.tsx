@@ -146,6 +146,31 @@ describe('YearWrapped', () => {
     expect(screen.queryByRole('note')).not.toBeInTheDocument();
   });
 
+  it('hides rewatch when the diary pages did not say', async () => {
+    fetchYearWrapped.mockResolvedValue({
+      ok: true,
+      username: 'semihmutsuz',
+      year: 2026,
+      source: 'diary_html',
+      stored: true,
+      stats: {
+        entry_count: 165,
+        rewatch_count: null,
+        rewatch_known: false,
+        average_rating: 3.12,
+        busiest_month: '2026-08',
+        top_rated: [],
+      },
+    });
+    render(
+      <I18nProvider locale="en">
+        <YearWrapped locale="en" initialUsername="semihmutsuz" />
+      </I18nProvider>,
+    );
+    expect(await screen.findByText('165')).toBeInTheDocument();
+    expect(screen.queryByText(/rewatches/i)).not.toBeInTheDocument();
+  });
+
   it('names an unknown username', async () => {
     const error = new Error('missing') as Error & { code: string };
     error.code = 'user_not_found';

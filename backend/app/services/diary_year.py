@@ -477,10 +477,13 @@ def compute_year_stats(entries: list[dict[str, Any]]) -> dict[str, Any]:
         if len(highlights) >= 5:
             break
     dates = sorted(str(row["watch_date"]) for row in entries if row.get("watch_date"))
+    known_rewatches = [row.get("rewatch") for row in entries if isinstance(row.get("rewatch"), bool)]
+    rewatch_known = len(known_rewatches) == len(entries)
     return {
         "entry_count": len(entries),
         "unique_films": len(by_film),
-        "rewatch_count": sum(1 for row in entries if row.get("rewatch")),
+        "rewatch_known": rewatch_known,
+        "rewatch_count": sum(1 for value in known_rewatches if value) if rewatch_known else None,
         "rated_count": len(ratings),
         "average_rating": average,
         "busiest_month": busiest,
@@ -536,6 +539,7 @@ def scrape_diary_year(
     sleeper: Callable[[float], None] = time.sleep,
     deadline_seconds: float = DEADLINE_SECONDS,
     allow_rss: bool = True,
+    page_delay: float = PAGE_DELAY_SECONDS,
 ) -> dict[str, Any]:
     fetch = fetch or _default_fetch
     started = time.perf_counter()
@@ -614,7 +618,7 @@ def scrape_diary_year(
                 f"Diary fetch timed out after page {number - 1}.",
                 {"attempts": attempts, "pages": pages, "entries_so_far": len(entries)},
             )
-        sleeper(PAGE_DELAY_SECONDS)
+        sleeper(page_delay)
         url = _page_url(base, number)
         page = fetch(url, PAGE_TIMEOUT_SECONDS)
         info = evidence_for(page)

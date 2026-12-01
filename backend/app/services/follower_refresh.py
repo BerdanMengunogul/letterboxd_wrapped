@@ -15,9 +15,14 @@ that run also refreshes everyone already on the list. There is no webhook.
 
     10 4 * * * cd /path/to/movieswrapped/backend && python -m app.services.follower_refresh --seed semihmutsuz
 
-Diary HTML and followers pages after the first are Cloudflare-challenged from
-this project's datacenter hosts. Run the command from a home network. Commit
-backend/data/year_wrapped afterwards so the site can serve the files.
+The client that read these diaries from a home network is curl_cffi with
+chrome131 impersonation. Followers pagination follows the ``a.next`` link only.
+Leave about 1.5 seconds between requests. On a Cloudflare 403, wait 90 seconds
+and try that request once more. A failure leaves any file already stored.
+
+Diary HTML is Cloudflare-challenged from this project's datacenter hosts. Run
+the command from a home network. Commit backend/data/year_wrapped afterwards
+so the site can serve the files.
 """
 
 from __future__ import annotations
@@ -35,19 +40,52 @@ from app.services.diary_year import (
     BASE_URL,
     DiaryYearError,
     Fetch,
+    FetchedPage,
+    HEADERS,
+    _attach_posters,
     _classify,
-    _default_fetch,
+    compute_year_stats,
     scrape_diary_year,
     store_root,
     write_stored_year,
 )
 
-PAGE_DELAY_SECONDS = 0.6
-PAGE_RETRY_DELAY_SECONDS = 3.0
-PAGE_ATTEMPTS = 3
+PAGE_DELAY_SECONDS = 1.5
+PAGE_RETRY_DELAY_SECONDS = 90.0
+PAGE_ATTEMPTS = 2
 USER_DELAY_SECONDS = 1.5
 USER_DEADLINE_SECONDS = 180
 MAX_FOLLOWER_PAGES = 40
+_chrome: Any = None
+
+
+def chrome131_fetch(url: str, timeout: int) -> FetchedPage:
+    """One shared chrome131 session. This is the client that passed Cloudflare at home."""
+    global _chrome
+    started = time.perf_counter()
+    try:
+        from curl_cffi import requests as cffi_requests
+    except Exception:
+        from app.services.diary_year import _default_fetch
+        return _default_fetch(url, timeout)
+    if _chrome is None:
+        session = cffi_requests.Session(impersonate="chrome131")
+        session.headers.update({
+            "Accept": HEADERS["Accept"],
+            "Accept-Language": HEADERS["Accept-Language"],
+            "Referer": HEADERS["Referer"],
+        })
+        _chrome = session
+    response = _chrome.get(url, timeout=timeout)
+    headers = {str(key): str(value) for key, value in dict(response.headers).items()}
+    return FetchedPage(
+        status_code=int(response.status_code),
+        text=response.text or "",
+        headers=headers,
+        elapsed_ms=int((time.perf_counter() - started) * 1000),
+        fetcher="curl_cffi:chrome131",
+        url=url,
+    )
 
 
 def _now() -> str:
@@ -76,8 +114,11 @@ def parse_followers_html(html: str) -> tuple[list[str], Optional[int], Optional[
     )
     if count:
         total = int(count.group(1).replace(",", ""))
-    nxt = re.search(r'class="next" href="([^"]+)"', text)
-    return usernames, total, (nxt.group(1) if nxt else None)
+    from bs4 import BeautifulSoup
+
+    link = BeautifulSoup(text, "html.parser").select_one("a.next")
+    nxt = str(link.get("href")) if link is not None and link.get("href") else None
+    return usernames, total, nxt
 
 
 def read_followers(
@@ -89,7 +130,7 @@ def read_followers(
     retry_delay: float = PAGE_RETRY_DELAY_SECONDS,
 ) -> dict[str, Any]:
     """Read every followers page. A challenged page is tried twice more, then the read stops."""
-    fetch = fetch or _default_fetch
+    fetch = fetch or chrome131_fetch
     url = f"{BASE_URL}/{seed}/followers/"
     followers: list[str] = []
     seen: set[str] = set()
@@ -169,7 +210,7 @@ def refresh_follower_wrapped(
     only: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """Re-read followers and rewrite each stored diary. Safe to run again after a crash."""
-    fetch = fetch or _default_fetch
+    fetch = fetch or chrome131_fetch
     seed = seed.strip().lstrip("@").lower()
     started = time.perf_counter()
     report: dict[str, Any] = {
@@ -211,20 +252,32 @@ def refresh_follower_wrapped(
         if index:
             sleeper(user_delay)
         user_started = time.perf_counter()
-        try:
-            payload = scrape_diary_year(
-                username,
-                year,
-                fetch=fetch,
-                sleeper=sleeper,
-                deadline_seconds=deadline_seconds,
-                allow_rss=False,
-            )
-        except DiaryYearError as exc:
+        payload = None
+        error: Optional[DiaryYearError] = None
+        for attempt in range(PAGE_ATTEMPTS):
+            if attempt:
+                sleeper(PAGE_RETRY_DELAY_SECONDS)
+            try:
+                payload = scrape_diary_year(
+                    username,
+                    year,
+                    fetch=fetch,
+                    sleeper=sleeper,
+                    deadline_seconds=deadline_seconds,
+                    allow_rss=False,
+                    page_delay=page_delay,
+                )
+                error = None
+                break
+            except DiaryYearError as exc:
+                error = exc
+                if exc.code != "scrape_blocked":
+                    break
+        if error is not None or payload is None:
             item = {
                 "username": username,
-                "code": exc.code,
-                "message": exc.message,
+                "code": error.code if error is not None else "scrape_failed",
+                "message": error.message if error is not None else "Diary scrape produced no result.",
                 "elapsed_ms": int((time.perf_counter() - user_started) * 1000),
             }
             report["failed"].append(item)
@@ -255,6 +308,101 @@ def refresh_follower_wrapped(
     return report
 
 
+def _slug(film_url: str) -> str:
+    import re
+    match = re.search(r"/film/([^/?#]+)/?", film_url or "")
+    return match.group(1) if match else ""
+
+
+def normalize_export_entries(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Diary rows from the home-IP export. Rewatch is unknown: logged-out HTML never sets it."""
+    entries: list[dict[str, Any]] = []
+    for row in rows:
+        title = str(row.get("title") or "").strip()
+        if not title:
+            continue
+        rating = row.get("rating")
+        if rating is not None:
+            rating = float(rating)
+        film_url = str(row.get("film_url") or "")
+        entries.append({
+            "title": title,
+            "release_year": None,
+            "watch_date": row.get("watch_date"),
+            "rating": rating,
+            "rewatch": None,
+            "film_url": film_url,
+            "slug": _slug(film_url),
+            "viewing_url": row.get("viewing_url"),
+        })
+    return entries
+
+
+def import_prepared_export(document: dict[str, Any], *, year: int = 2026) -> dict[str, Any]:
+    """Write one stored diary per exported user, including a real empty year."""
+    owner = document.get("semihmutsuz_diary")
+    followers = (document.get("backfill") or {}).get("users") or []
+    records = []
+    if isinstance(owner, dict):
+        records.append(owner)
+    records.extend(followers)
+    wrote: list[str] = []
+    for record in records:
+        username = str(record.get("username") or "").strip().lower()
+        if not username:
+            continue
+        entries = normalize_export_entries(record.get("entries") or [])
+        stats = compute_year_stats(entries)
+        _attach_posters(stats)
+        dates = [str(row["watch_date"]) for row in entries if row.get("watch_date")]
+        page_count = int(record.get("page_count") or 1)
+        pages = []
+        for index, page in enumerate(record.get("pages") or []):
+            if not isinstance(page, dict):
+                continue
+            pages.append({
+                "page": index + 1,
+                "count": page.get("parse_count"),
+                "url": page.get("final_url") or page.get("url"),
+                "elapsed_ms": page.get("ms"),
+            })
+        if not pages:
+            pages = [{"page": 1, "count": len(entries)}]
+        payload = {
+            "ok": True,
+            "cached": False,
+            "username": username,
+            "year": year,
+            "source": "diary_html",
+            "fetch_ms": int(record.get("ms") or 0),
+            "fetcher": "curl_cffi:chrome131",
+            "pages": pages,
+            "page_count": page_count,
+            "stats": stats,
+            "entries": entries,
+            "coverage": {
+                "source": "diary_html",
+                "partial": False,
+                "diary_entries": len(entries),
+                "oldest_watch": min(dates) if dates else None,
+                "newest_watch": max(dates) if dates else None,
+                "rewatch_known": False,
+            },
+        }
+        write_stored_year(payload)
+        wrote.append(username)
+    follower_names = [name for name in wrote if name != str(document.get("owner") or "semihmutsuz")]
+    _write_index(year, {
+        "seed": str(document.get("owner") or "semihmutsuz"),
+        "year": year,
+        "synced_at": _now(),
+        "reported_count": len(follower_names),
+        "followers": follower_names,
+        "source": "home_export",
+    })
+    return {"wrote": wrote, "followers": len(follower_names)}
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Store full-year diaries for a member and their followers.")
     parser.add_argument("--seed", default="semihmutsuz")
@@ -262,7 +410,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--users", default="", help="Comma-separated usernames to refresh without reading the followers list.")
     parser.add_argument("--user-delay", type=float, default=USER_DELAY_SECONDS)
     parser.add_argument("--page-delay", type=float, default=PAGE_DELAY_SECONDS)
+    parser.add_argument("--import", dest="import_path", default="", help="Write the prepared store from a home-IP export JSON.")
     args = parser.parse_args(argv)
+    if args.import_path:
+        document = json.loads(Path(args.import_path).read_text(encoding="utf-8"))
+        imported = import_prepared_export(document, year=args.year)
+        print(json.dumps({"ok": True, "wrote": len(imported["wrote"]), "followers": imported["followers"]}, indent=2))
+        return 0
     only = [part for part in args.users.split(",") if part.strip()] or None
     try:
         report = refresh_follower_wrapped(

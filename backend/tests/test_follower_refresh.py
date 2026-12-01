@@ -152,6 +152,71 @@ def test_a_challenged_second_followers_page_does_not_replace_the_index(monkeypat
     assert list(tmp_path.joinpath("2026").glob("*.json")) == [index]
 
 
+def test_unknown_rewatch_is_not_counted_as_zero():
+    from app.services.diary_year import compute_year_stats
+
+    stats = compute_year_stats([
+        {"title": "Heat", "film_url": "https://letterboxd.com/film/heat/", "watch_date": "2026-01-02", "rating": 4.0, "rewatch": None},
+    ])
+    assert stats["rewatch_known"] is False
+    assert stats["rewatch_count"] is None
+
+
+def test_import_writes_every_user_including_an_empty_year(monkeypatch, tmp_path):
+    monkeypatch.setenv("YEAR_WRAPPED_DIR", str(tmp_path))
+    from app.services.follower_refresh import import_prepared_export
+
+    document = {
+        "owner": "semihmutsuz",
+        "semihmutsuz_diary": {
+            "username": "semihmutsuz",
+            "page_count": 1,
+            "ms": 10,
+            "entries": [{
+                "title": "Fargo",
+                "film_url": "https://letterboxd.com/film/fargo/",
+                "watch_date": "2026-11-29",
+                "rating": 3.0,
+                "rewatch": False,
+                "viewing_url": "https://letterboxd.com/semihmutsuz/film/fargo/",
+            }],
+        },
+        "backfill": {"users": [{
+            "username": "aybercus",
+            "page_count": 1,
+            "entries": [],
+        }]},
+    }
+    imported = import_prepared_export(document)
+    assert imported["wrote"] == ["semihmutsuz", "aybercus"]
+    stored = json.loads((tmp_path / "2026" / "semihmutsuz.json").read_text(encoding="utf-8"))
+    assert stored["stats"]["entry_count"] == 1
+    assert stored["stats"]["rewatch_count"] is None
+    assert stored["entries"][0]["rewatch"] is None
+    assert stored["entries"][0]["viewing_url"].endswith("/film/fargo/")
+    empty = json.loads((tmp_path / "2026" / "aybercus.json").read_text(encoding="utf-8"))
+    assert empty["stats"]["entry_count"] == 0
+    assert empty["coverage"]["partial"] is False
+    served = get_year_wrapped("aybercus", 2026)
+    assert served["stored"] is True
+    assert served["stats"]["entry_count"] == 0
+
+
+def test_a_challenge_then_a_diary_still_stores_the_success(monkeypatch, tmp_path):
+    monkeypatch.setenv("YEAR_WRAPPED_DIR", str(tmp_path))
+    calls = {"n": 0}
+
+    def fetch(url: str, _timeout: int) -> FetchedPage:
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            return _page("<html><title>Just a moment...</title></html>", status=403, url=url)
+        return _page(_diary("ada", "heat"), url=url)
+
+    report = refresh_follower_wrapped("semihmutsuz", 2026, fetch=fetch, sleeper=lambda _s: None, user_delay=0, only=["ada"])
+    assert report["wrote"][0]["username"] == "ada"
+    assert report["wrote"][0]["entries"] == 1
+
+
 def test_blocked_diary_html_is_not_replaced_by_the_profile_feed():
     seen: list[str] = []
 

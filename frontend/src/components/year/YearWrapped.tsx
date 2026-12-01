@@ -211,6 +211,7 @@ export default function YearWrapped({
             <h1 className="text-2xl font-semibold">@{payload.username}</h1>
             <p className="mt-3 text-lg">{t('year.emptyTitle')}</p>
             <p className="mt-2 text-sm text-white/70">{payload.source === 'rss' ? t('year.sourceRss') : t('year.emptyBody')}</p>
+            {payload.stored && <p className="mt-2 text-sm text-white/60">{t('year.stored')}</p>}
             <Link href={`/${locale}`} className="mt-4 inline-block min-h-12 bg-white/10 px-4 py-3 text-sm font-semibold">
               {t('year.zip')}
             </Link>
@@ -237,15 +238,17 @@ export default function YearWrapped({
               </p>
             </header>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className={`grid grid-cols-1 gap-3 ${typeof stats.rewatch_count === 'number' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
               <article className="border border-white/10 bg-[#1b2228] p-4">
                 <p className="text-xs uppercase tracking-wider text-white/50">{t('year.average')}</p>
                 <p className="mt-2 text-3xl font-semibold">{stats.average_rating ?? '—'}</p>
               </article>
-              <article className="border border-white/10 bg-[#1b2228] p-4">
-                <p className="text-xs uppercase tracking-wider text-white/50">{t('year.rewatches')}</p>
-                <p className="mt-2 text-3xl font-semibold">{stats.rewatch_count ?? 0}</p>
-              </article>
+              {typeof stats.rewatch_count === 'number' && (
+                <article className="border border-white/10 bg-[#1b2228] p-4">
+                  <p className="text-xs uppercase tracking-wider text-white/50">{t('year.rewatches')}</p>
+                  <p className="mt-2 text-3xl font-semibold">{stats.rewatch_count}</p>
+                </article>
+              )}
               <article className="border border-white/10 bg-[#1b2228] p-4">
                 <p className="text-xs uppercase tracking-wider text-white/50">{t('year.busiest')}</p>
                 <p className="mt-2 text-3xl font-semibold">{stats.busiest_month ?? '—'}</p>

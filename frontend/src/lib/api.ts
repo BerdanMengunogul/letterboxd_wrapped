@@ -393,7 +393,8 @@ export interface YearWrappedPayload {
   stats?: {
     entry_count: number;
     unique_films?: number;
-    rewatch_count?: number;
+    rewatch_count?: number | null;
+    rewatch_known?: boolean;
     rated_count?: number;
     average_rating?: number | null;
     busiest_month?: string | null;
