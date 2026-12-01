@@ -416,6 +416,7 @@ export interface YearWrappedPayload {
     blocked?: { url?: string; http_status?: number; cf_ray?: string | null; cf_mitigated?: string | null; page_title?: string; fetcher?: string; body_excerpt?: string }[];
   };
   source?: 'diary_html' | 'rss' | string;
+  stored?: boolean;
   coverage?: {
     source?: string;
     partial?: boolean;

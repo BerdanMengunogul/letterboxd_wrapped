@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from unittest.mock import patch
 
 import pytest
@@ -59,7 +60,8 @@ def _diary(rows: str, last: int = 1) -> str:
 
 
 @pytest.fixture(autouse=True)
-def _clean():
+def _clean(monkeypatch, tmp_path):
+    monkeypatch.setenv("YEAR_WRAPPED_DIR", str(tmp_path / "store"))
     clear_diary_year_state()
     reset_rate_limits()
     yield
@@ -178,6 +180,7 @@ def test_cache_and_inflight_dedupe_share_one_fetch():
     first.start()
     second = threading.Thread(target=run)
     second.start()
+    time.sleep(0.05)
     gate.set()
     first.join(3)
     second.join(3)

@@ -227,7 +227,11 @@ export default function YearWrapped({
                 </span>
               </h1>
               <p className="mt-3 text-sm text-white/60">
-                {payload.source === 'rss' ? t('year.sourceRss') : (payload.cached ? t('year.cached') : t('year.live'))}
+                {payload.source === 'rss'
+                  ? t('year.sourceRss')
+                  : payload.stored
+                    ? t('year.stored')
+                    : (payload.cached ? t('year.cached') : t('year.live'))}
                 {typeof payload.fetch_ms === 'number' ? ` · ${payload.fetch_ms} ms` : ''}
                 {payload.source !== 'rss' && payload.page_count ? ` · ${payload.page_count} ${t('year.pages')}` : ''}
               </p>

@@ -7,12 +7,15 @@ worker. A Cloudflare challenge is returned as evidence, not as an empty diary.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import threading
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -77,6 +80,60 @@ def clear_diary_year_state() -> None:
         _inflight.clear()
         _inflight_box.clear()
         _film_cache.clear()
+
+
+def store_root() -> Path:
+    configured = os.getenv("YEAR_WRAPPED_DIR", "").strip()
+    if configured:
+        return Path(configured)
+    return Path(__file__).resolve().parents[2] / "data" / "year_wrapped"
+
+
+def stored_year_path(username: str, year: int) -> Path:
+    return store_root() / str(year) / f"{username.lower()}.json"
+
+
+def load_stored_year(username: str, year: int) -> Optional[dict[str, Any]]:
+    """Return a previously scraped full diary, ignoring partial RSS files."""
+    path = stored_year_path(username, year)
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        return None
+    if payload.get("source") != "diary_html":
+        return None
+    coverage = payload.get("coverage") or {}
+    if coverage.get("partial"):
+        return None
+    served = dict(payload)
+    served["stored"] = True
+    served["cached"] = True
+    served["fetch_ms"] = 0
+    return served
+
+
+def write_stored_year(payload: dict[str, Any]) -> Path:
+    """Atomically replace one user's stored diary. A second run overwrites the same file."""
+    username = str(payload.get("username") or "").strip().lower()
+    year = int(payload.get("year"))
+    if not username or payload.get("source") != "diary_html":
+        raise DiaryYearError("scrape_failed", "Only a full diary result can be stored.")
+    if (payload.get("coverage") or {}).get("partial"):
+        raise DiaryYearError("scrape_failed", "A partial diary is not stored as a full year.")
+    path = stored_year_path(username, year)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = dict(payload)
+    body["username"] = username
+    body["stored"] = True
+    body["generated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
+    return path
 
 
 def _is_cloudflare(body: str) -> bool:
@@ -478,6 +535,7 @@ def scrape_diary_year(
     fetch: Optional[Fetch] = None,
     sleeper: Callable[[float], None] = time.sleep,
     deadline_seconds: float = DEADLINE_SECONDS,
+    allow_rss: bool = True,
 ) -> dict[str, Any]:
     fetch = fetch or _default_fetch
     started = time.perf_counter()
@@ -510,6 +568,12 @@ def scrape_diary_year(
             break
 
     if chosen is None:
+        if blocked and not allow_rss:
+            raise DiaryYearError(
+                "scrape_blocked",
+                "Letterboxd blocked the diary request before any films could be read.",
+                {"attempts": attempts, "blocked": blocked},
+            )
         if blocked:
             rss_url = f"{BASE_URL}/{username}/rss/"
             if time.perf_counter() > deadline:
@@ -539,10 +603,10 @@ def scrape_diary_year(
             raise DiaryYearError("user_not_found", f"Letterboxd has no public diary for @{username}.", {"attempts": attempts})
         return _payload(username, year, [], [], started, attempts, cached=False)
 
-    base, rows, last_page, first_page = chosen
+    base, rows, reported_last, first_page = chosen
     pages = [{"page": 1, "count": len(rows), "url": base, "elapsed_ms": first_page.elapsed_ms}]
     entries = list(rows)
-    last_page = min(last_page, MAX_PAGES)
+    last_page = min(reported_last, MAX_PAGES)
     for number in range(2, last_page + 1):
         if time.perf_counter() > deadline:
             raise DiaryYearError(
@@ -573,7 +637,15 @@ def scrape_diary_year(
         entries.extend(page_rows)
 
     entries = [row for row in entries if not row.get("watch_date") or str(row["watch_date"]).startswith(str(year))]
-    return _payload(username, year, entries, pages, started, attempts, cached=False)
+    coverage = None
+    if reported_last > MAX_PAGES:
+        coverage = {
+            "source": "diary_html",
+            "partial": True,
+            "diary_entries": len(entries),
+            "pages_capped": MAX_PAGES,
+        }
+    return _payload(username, year, entries, pages, started, attempts, cached=False, coverage=coverage)
 
 
 def _payload(
@@ -619,6 +691,9 @@ def get_year_wrapped(
     sleeper: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """Return a cached diary year, sharing one in-flight fetch per user."""
+    stored = load_stored_year(username, year)
+    if stored is not None:
+        return stored
     key = f"{username}:{year}"
     now = time.time()
     with _lock:

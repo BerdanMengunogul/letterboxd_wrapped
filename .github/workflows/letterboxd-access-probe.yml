@@ -1,0 +1,50 @@
+name: letterboxd-access-probe
+
+# One measurement of Letterboxd from a GitHub-hosted runner.
+# The path filter means this job runs when this file changes, not on every push.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/letterboxd-access-probe.yml
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Time followers, diary HTML, and RSS
+        run: |
+          python3 - << 'PY'
+          import re, time
+          from html import unescape
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError
+
+          UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15"
+          urls = [
+              "https://letterboxd.com/semihmutsuz/followers/",
+              "https://letterboxd.com/semihmutsuz/followers/page/2/",
+              "https://letterboxd.com/semihmutsuz/films/diary/for/2026/",
+              "https://letterboxd.com/semihmutsuz/rss/",
+          ]
+          for url in urls:
+              req = Request(url, headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,application/xml"})
+              started = time.perf_counter()
+              try:
+                  with urlopen(req, timeout=20) as response:
+                      body = response.read().decode("utf-8", "replace")
+                      status = response.status
+                      headers = {k.lower(): v for k, v in response.headers.items()}
+              except HTTPError as exc:
+                  body = exc.read().decode("utf-8", "replace")
+                  status = exc.code
+                  headers = {k.lower(): v for k, v in exc.headers.items()}
+              elapsed = int((time.perf_counter() - started) * 1000)
+              title = ""
+              match = re.search(r"<title>(.*?)</title>", body, re.I | re.S)
+              if match:
+                  title = unescape(re.sub(r"\s+", " ", match.group(1)))[:80]
+              names = len(re.findall(r'href="/([a-z0-9_]+)/" class="name"', body, re.I))
+              print(f"status={status} ms={elapsed} cf={headers.get('cf-mitigated')} ray={headers.get('cf-ray')} names={names} title={title!r} url={url}")
+              time.sleep(0.6)
+          PY

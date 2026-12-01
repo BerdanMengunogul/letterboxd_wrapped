@@ -120,6 +120,32 @@ describe('YearWrapped', () => {
     expect(screen.getByRole('link', { name: /upload a zip instead/i })).toHaveAttribute('href', '/en');
   });
 
+  it('labels a prepared full diary without the RSS note', async () => {
+    fetchYearWrapped.mockResolvedValue({
+      ok: true,
+      username: 'ada',
+      year: 2026,
+      source: 'diary_html',
+      stored: true,
+      fetch_ms: 0,
+      coverage: { partial: false, diary_entries: 2 },
+      stats: {
+        entry_count: 2,
+        rewatch_count: 0,
+        average_rating: 4,
+        busiest_month: '2026-01',
+        top_rated: [],
+      },
+    });
+    render(
+      <I18nProvider locale="en">
+        <YearWrapped locale="en" initialUsername="ada" />
+      </I18nProvider>,
+    );
+    expect(await screen.findByText(/prepared full 2026 diary/i)).toBeInTheDocument();
+    expect(screen.queryByRole('note')).not.toBeInTheDocument();
+  });
+
   it('names an unknown username', async () => {
     const error = new Error('missing') as Error & { code: string };
     error.code = 'user_not_found';
