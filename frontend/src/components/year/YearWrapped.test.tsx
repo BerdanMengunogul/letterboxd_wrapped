@@ -94,6 +94,32 @@ describe('YearWrapped', () => {
     await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
   });
 
+  it('shows a partial RSS note and the ZIP fallback', async () => {
+    fetchYearWrapped.mockResolvedValue({
+      ok: true,
+      username: 'semihmutsuz',
+      year: 2026,
+      source: 'rss',
+      fetch_ms: 220,
+      coverage: { partial: true, oldest_watch: '2026-08-09', newest_watch: '2026-11-29', feed_items: 54 },
+      stats: {
+        entry_count: 50,
+        rewatch_count: 6,
+        average_rating: 3.6,
+        busiest_month: '2026-11',
+        top_rated: [],
+      },
+    });
+    render(
+      <I18nProvider locale="en">
+        <YearWrapped locale="en" initialUsername="semihmutsuz" />
+      </I18nProvider>,
+    );
+    expect(await screen.findByRole('note')).toHaveTextContent(/latest 50 diary entries/i);
+    expect(screen.getByRole('note')).toHaveTextContent('2026-08-09');
+    expect(screen.getByRole('link', { name: /upload a zip instead/i })).toHaveAttribute('href', '/en');
+  });
+
   it('names an unknown username', async () => {
     const error = new Error('missing') as Error & { code: string };
     error.code = 'user_not_found';

@@ -190,6 +190,83 @@ def test_cache_and_inflight_dedupe_share_one_fetch():
     assert calls["n"] == 1
 
 
+RSS_ITEM = """
+<item>
+  <title>{title}, {release} - ★★★★</title>
+  <link>https://letterboxd.com/someone/film/{slug}/</link>
+  <letterboxd:watchedDate xmlns:letterboxd="https://letterboxd.com">{watch}</letterboxd:watchedDate>
+  <letterboxd:rewatch xmlns:letterboxd="https://letterboxd.com">{rewatch}</letterboxd:rewatch>
+  <letterboxd:filmTitle xmlns:letterboxd="https://letterboxd.com">{title}</letterboxd:filmTitle>
+  <letterboxd:filmYear xmlns:letterboxd="https://letterboxd.com">{release}</letterboxd:filmYear>
+  <letterboxd:memberRating xmlns:letterboxd="https://letterboxd.com">{rating}</letterboxd:memberRating>
+  <description>&lt;img src="https://a.ltrbxd.com/resized/{slug}.jpg"/&gt;</description>
+</item>
+"""
+
+
+def _rss(items: str) -> str:
+    return (
+        "<?xml version='1.0' encoding='utf-8'?>"
+        '<rss version="2.0" xmlns:letterboxd="https://letterboxd.com">'
+        f"<channel><title>Diary</title>{items}</channel></rss>"
+    )
+
+
+def test_rss_fallback_uses_watch_date_rating_and_rewatch_when_html_is_blocked():
+    rss = _rss(
+        RSS_ITEM.format(title="Heat", release=1995, slug="heat", watch="2026-01-02", rewatch="No", rating="4.0")
+        + RSS_ITEM.format(title="Alien", release=1979, slug="alien", watch="2026-03-04", rewatch="Yes", rating="5.0")
+        + RSS_ITEM.format(title="Old", release=1990, slug="old", watch="2025-12-01", rewatch="No", rating="2.0")
+    )
+
+    def fetch(url: str, _timeout: int) -> FetchedPage:
+        if url.endswith("/rss/"):
+            return _page(rss, url=url, headers={"content-type": "application/rss+xml"})
+        return _page(
+            "<html><head><title>Just a moment...</title></head><body>cdn-cgi/challenge</body></html>",
+            status=403,
+            url=url,
+            headers={"cf-ray": "ray-rss", "cf-mitigated": "challenge"},
+        )
+
+    payload = scrape_diary_year("semihmutsuz", 2026, fetch=fetch, sleeper=lambda _s: None)
+    assert payload["source"] == "rss"
+    assert payload["coverage"]["partial"] is False
+    assert payload["coverage"]["diary_html_blocked"] is True
+    titles = [row["title"] for row in payload["entries"]]
+    assert titles == ["Heat", "Alien"]
+    assert payload["entries"][1]["rewatch"] is True
+    assert payload["entries"][0]["rating"] == 4.0
+    assert payload["entries"][0]["film_url"] == "https://letterboxd.com/film/heat/"
+    assert payload["entries"][0]["watch_date"] == "2026-01-02"
+    assert payload["stats"]["entry_count"] == 2
+    assert payload["stats"]["rewatch_count"] == 1
+
+
+def test_rss_feed_at_the_cap_is_marked_partial():
+    rows = "".join(
+        RSS_ITEM.format(
+            title=f"Film {n}",
+            release=2000,
+            slug=f"film-{n}",
+            watch=f"2026-06-{(n % 28) + 1:02d}",
+            rewatch="No",
+            rating="3.0",
+        )
+        for n in range(50)
+    )
+
+    def fetch(url: str, _timeout: int) -> FetchedPage:
+        if url.endswith("/rss/"):
+            return _page(_rss(rows), url=url)
+        return _page("<html><title>Just a moment...</title>cdn-cgi/challenge</html>", status=403, url=url)
+
+    payload = scrape_diary_year("semihmutsuz", 2026, fetch=fetch, sleeper=lambda _s: None)
+    assert payload["coverage"]["partial"] is True
+    assert payload["coverage"]["diary_entries"] == 50
+    assert payload["stats"]["entry_count"] == 50
+
+
 def test_stats_are_deterministic():
     entries = [
         {"title": "B", "slug": "b", "rating": 4, "rewatch": False, "watch_date": "2026-02-01", "film_url": "https://letterboxd.com/film/b/"},

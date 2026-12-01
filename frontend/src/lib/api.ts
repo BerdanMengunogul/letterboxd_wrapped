@@ -415,6 +415,17 @@ export interface YearWrappedPayload {
     attempts?: { url?: string; http_status?: number; cf_ray?: string | null; cf_mitigated?: string | null; page_title?: string; fetcher?: string; elapsed_ms?: number }[];
     blocked?: { url?: string; http_status?: number; cf_ray?: string | null; cf_mitigated?: string | null; page_title?: string; fetcher?: string; body_excerpt?: string }[];
   };
+  source?: 'diary_html' | 'rss' | string;
+  coverage?: {
+    source?: string;
+    partial?: boolean;
+    feed_items?: number;
+    diary_entries?: number;
+    oldest_watch?: string | null;
+    newest_watch?: string | null;
+    diary_html_blocked?: boolean;
+    capped_at?: number;
+  };
 }
 
 export function yearWrappedEndpoint(username: string, year = 2026): string {

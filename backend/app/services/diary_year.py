@@ -11,6 +11,7 @@ import os
 import re
 import threading
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 from urllib.parse import urlencode
@@ -19,6 +20,9 @@ from urllib.request import Request, urlopen
 from bs4 import BeautifulSoup
 
 BASE_URL = "https://letterboxd.com"
+LB_NS = "{https://letterboxd.com}"
+# Letterboxd's profile RSS is the latest activity, about 50 diary logs, and ?page=2 repeats it.
+RSS_FEED_CAP = 50
 WRAPPED_YEAR = 2026
 PAGE_TIMEOUT_SECONDS = 12
 DEADLINE_SECONDS = 50
@@ -316,6 +320,64 @@ def _classify(page: FetchedPage) -> str:
     return "ok"
 
 
+def parse_rss(xml_text: str, year: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Turn a Letterboxd profile RSS document into diary rows for one year."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as exc:
+        raise DiaryYearError("scrape_failed", "Letterboxd RSS was not valid XML.", {"error": str(exc)}) from exc
+    items = root.findall("./channel/item")
+    entries: list[dict[str, Any]] = []
+    for item in items:
+        watch_date = (item.findtext(f"{LB_NS}watchedDate") or "").strip()
+        if not watch_date.startswith(str(year)):
+            continue
+        title = (item.findtext(f"{LB_NS}filmTitle") or "").strip()
+        if not title:
+            raw_title = item.findtext("title") or ""
+            title = re.sub(r", \d{4}.*$", "", raw_title).strip()
+        if not title:
+            continue
+        year_text = (item.findtext(f"{LB_NS}filmYear") or "").strip()
+        release_year = int(year_text) if year_text.isdigit() else None
+        rating_text = (item.findtext(f"{LB_NS}memberRating") or "").strip()
+        rating: Optional[float] = None
+        if rating_text:
+            try:
+                rating = float(rating_text)
+            except ValueError:
+                rating = None
+        rewatch = (item.findtext(f"{LB_NS}rewatch") or "").strip().lower() == "yes"
+        link = (item.findtext("link") or "").strip()
+        slug_match = re.search(r"/film/([^/?#]+)/?", link)
+        slug = slug_match.group(1) if slug_match else ""
+        film_url = f"{BASE_URL}/film/{slug}/" if slug else link
+        description = item.findtext("description") or ""
+        poster_match = re.search(r"""<img[^>]+src=["']([^"']+)["']""", description)
+        entries.append({
+            "title": title,
+            "release_year": release_year,
+            "watch_date": watch_date,
+            "rating": rating,
+            "rewatch": rewatch,
+            "film_url": film_url,
+            "slug": slug,
+            "poster_url": poster_match.group(1) if poster_match else None,
+        })
+    dates = [str(row["watch_date"]) for row in entries if row.get("watch_date")]
+    partial = len(items) >= RSS_FEED_CAP or len(entries) >= RSS_FEED_CAP
+    coverage = {
+        "source": "rss",
+        "partial": partial,
+        "feed_items": len(items),
+        "diary_entries": len(entries),
+        "oldest_watch": min(dates) if dates else None,
+        "newest_watch": max(dates) if dates else None,
+        "capped_at": RSS_FEED_CAP,
+    }
+    return entries, coverage
+
+
 def compute_year_stats(entries: list[dict[str, Any]]) -> dict[str, Any]:
     ratings = [float(row["rating"]) for row in entries if isinstance(row.get("rating"), (int, float))]
     months: dict[str, int] = {}
@@ -449,6 +511,25 @@ def scrape_diary_year(
 
     if chosen is None:
         if blocked:
+            rss_url = f"{BASE_URL}/{username}/rss/"
+            if time.perf_counter() > deadline:
+                raise DiaryYearError("timeout", "Diary fetch timed out before the RSS fallback.", {"attempts": attempts, "blocked": blocked})
+            rss_page = fetch(rss_url, PAGE_TIMEOUT_SECONDS)
+            rss_info = evidence_for(rss_page)
+            attempts.append(rss_info)
+            rss_kind = _classify(rss_page)
+            if rss_kind == "ok" and (rss_page.text or "").lstrip().startswith("<?xml"):
+                entries, coverage = parse_rss(rss_page.text, year)
+                coverage["diary_html_blocked"] = True
+                payload = _payload(
+                    username, year, entries,
+                    [{"page": 1, "count": len(entries), "url": rss_url, "elapsed_ms": rss_page.elapsed_ms}],
+                    started, attempts, cached=False, source="rss", coverage=coverage,
+                )
+                return payload
+            if rss_kind == "not_found":
+                raise DiaryYearError("user_not_found", f"Letterboxd has no public diary for @{username}.", {"attempts": attempts, "blocked": blocked})
+            blocked.append(rss_info)
             raise DiaryYearError(
                 "scrape_blocked",
                 "Letterboxd blocked the diary request before any films could be read.",
@@ -504,14 +585,17 @@ def _payload(
     attempts: list[dict[str, Any]],
     *,
     cached: bool,
+    source: str = "diary_html",
+    coverage: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     stats = compute_year_stats(entries)
     _attach_posters(stats)
-    return {
+    payload: dict[str, Any] = {
         "ok": True,
         "cached": cached,
         "username": username,
         "year": year,
+        "source": source,
         "fetch_ms": 0 if cached else int((time.perf_counter() - started) * 1000),
         "fetcher": attempts[-1]["fetcher"] if attempts else None,
         "pages": pages,
@@ -520,6 +604,11 @@ def _payload(
         "entries": entries,
         "attempts": attempts,
     }
+    if coverage is not None:
+        payload["coverage"] = coverage
+    elif source == "diary_html":
+        payload["coverage"] = {"source": "diary_html", "partial": False, "diary_entries": len(entries)}
+    return payload
 
 
 def get_year_wrapped(

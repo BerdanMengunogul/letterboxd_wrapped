@@ -190,11 +190,30 @@ export default function YearWrapped({
           </section>
         )}
 
+        {payload?.source === 'rss' && (
+          <p role="note" className="border border-[#ff8000]/60 bg-[#1b2228] p-4 text-sm leading-6 text-white/85">
+            {stats && stats.entry_count > 0 && payload.coverage?.partial && t('year.rssPartial', {
+              count: stats.entry_count,
+              oldest: payload.coverage.oldest_watch || '—',
+              newest: payload.coverage.newest_watch || '—',
+            })}
+            {stats && stats.entry_count > 0 && !payload.coverage?.partial && t('year.rssComplete', {
+              count: stats.entry_count,
+              oldest: payload.coverage?.oldest_watch || '—',
+              newest: payload.coverage?.newest_watch || '—',
+            })}
+            {stats && stats.entry_count === 0 && t('year.rssEmpty', { feed: payload.coverage?.feed_items || 0 })}
+          </p>
+        )}
+
         {payload && stats && stats.entry_count === 0 && (
           <section className="border border-white/10 bg-[#1b2228] p-6">
             <h1 className="text-2xl font-semibold">@{payload.username}</h1>
             <p className="mt-3 text-lg">{t('year.emptyTitle')}</p>
-            <p className="mt-2 text-sm text-white/70">{t('year.emptyBody')}</p>
+            <p className="mt-2 text-sm text-white/70">{payload.source === 'rss' ? t('year.sourceRss') : t('year.emptyBody')}</p>
+            <Link href={`/${locale}`} className="mt-4 inline-block min-h-12 bg-white/10 px-4 py-3 text-sm font-semibold">
+              {t('year.zip')}
+            </Link>
           </section>
         )}
 
@@ -208,9 +227,9 @@ export default function YearWrapped({
                 </span>
               </h1>
               <p className="mt-3 text-sm text-white/60">
-                {payload.cached ? t('year.cached') : t('year.live')}
+                {payload.source === 'rss' ? t('year.sourceRss') : (payload.cached ? t('year.cached') : t('year.live'))}
                 {typeof payload.fetch_ms === 'number' ? ` · ${payload.fetch_ms} ms` : ''}
-                {payload.page_count ? ` · ${payload.page_count} ${t('year.pages')}` : ''}
+                {payload.source !== 'rss' && payload.page_count ? ` · ${payload.page_count} ${t('year.pages')}` : ''}
               </p>
             </header>
 
@@ -252,9 +271,16 @@ export default function YearWrapped({
               </section>
             )}
 
-            <button type="button" onClick={() => void share()} className="min-h-12 bg-[#00e054] px-4 font-bold text-[#14181c] sm:w-fit">
-              {copied ? t('year.copied') : t('year.share')}
-            </button>
+            <div className="flex flex-col gap-3 sm:flex-row">
+              <button type="button" onClick={() => void share()} className="min-h-12 bg-[#00e054] px-4 font-bold text-[#14181c] sm:w-fit">
+                {copied ? t('year.copied') : t('year.share')}
+              </button>
+              {payload.source === 'rss' && (
+                <Link href={`/${locale}`} className="min-h-12 border border-white/20 px-4 py-3 text-center text-sm font-semibold sm:w-fit">
+                  {t('year.zip')}
+                </Link>
+              )}
+            </div>
           </section>
         )}
       </div>
