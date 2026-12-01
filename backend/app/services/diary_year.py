@@ -1,0 +1,577 @@
+"""Scrape one public Letterboxd diary year and compute stats from those rows.
+
+The fetcher is injectable so tests never hit Letterboxd. The default fetcher
+uses one curl_cffi Safari session, the same impersonation as the residential
+worker. A Cloudflare challenge is returned as evidence, not as an empty diary.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Callable, Optional
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from bs4 import BeautifulSoup
+
+BASE_URL = "https://letterboxd.com"
+WRAPPED_YEAR = 2026
+PAGE_TIMEOUT_SECONDS = 12
+DEADLINE_SECONDS = 50
+PAGE_DELAY_SECONDS = 0.25
+MAX_PAGES = 40
+CACHE_TTL_SECONDS = 60 * 60
+HIGHLIGHT_LIMIT = 8
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://letterboxd.com/",
+}
+
+Fetch = Callable[[str, int], "FetchedPage"]
+
+_lock = threading.Lock()
+_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_inflight: dict[str, threading.Event] = {}
+_inflight_box: dict[str, Any] = {}
+_film_cache: dict[tuple[str, Optional[int]], dict[str, Any]] = {}
+_session_lock = threading.Lock()
+_safari: Any = None
+_fetcher_name = "urllib"
+
+
+class DiaryYearError(Exception):
+    def __init__(self, code: str, message: str, evidence: Optional[dict[str, Any]] = None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.evidence = evidence or {}
+
+
+@dataclass
+class FetchedPage:
+    status_code: int
+    text: str
+    headers: dict[str, str]
+    elapsed_ms: int
+    fetcher: str
+    url: str
+
+
+def clear_diary_year_state() -> None:
+    """Drop caches so tests do not share a warm result."""
+    with _lock:
+        _cache.clear()
+        _inflight.clear()
+        _inflight_box.clear()
+        _film_cache.clear()
+
+
+def _is_cloudflare(body: str) -> bool:
+    head = (body or "")[:4000].lower()
+    return (
+        "just a moment" in head
+        or "challenges.cloudflare.com" in head
+        or "cf-browser-verification" in head
+        or "cdn-cgi/challenge" in head
+        or "attention required! | cloudflare" in head
+    )
+
+
+def _is_private(body: str) -> bool:
+    head = (body or "")[:8000].lower()
+    return (
+        "this profile is private" in head
+        or "profile is private" in head
+        or "this diary is private" in head
+        or "only people they follow" in head
+    )
+
+
+def _looks_like_diary(body: str) -> bool:
+    lowered = (body or "").lower()
+    return (
+        "diary-entry-row" in lowered
+        or "col-daydate" in lowered
+        or "paginate-pages" in lowered
+        or "diary-table" in lowered
+    )
+
+
+def _header(headers: dict[str, str], name: str) -> Optional[str]:
+    for key, value in headers.items():
+        if key.lower() == name.lower():
+            return value
+    return None
+
+
+def _title_of(html: str) -> str:
+    match = re.search(r"<title>(.*?)</title>", html or "", re.IGNORECASE | re.DOTALL)
+    if not match:
+        return ""
+    return re.sub(r"\s+", " ", match.group(1)).strip()[:180]
+
+
+def evidence_for(page: FetchedPage) -> dict[str, Any]:
+    return {
+        "url": page.url,
+        "http_status": page.status_code,
+        "cf_ray": _header(page.headers, "cf-ray"),
+        "cf_mitigated": _header(page.headers, "cf-mitigated"),
+        "content_type": _header(page.headers, "content-type"),
+        "page_title": _title_of(page.text),
+        "fetcher": page.fetcher,
+        "elapsed_ms": page.elapsed_ms,
+        "body_excerpt": re.sub(r"\s+", " ", (page.text or "")[:180]).strip(),
+    }
+
+
+def _rating(node) -> Optional[float]:
+    if node is None:
+        return None
+    classes = node.get("class") or []
+    for cls in classes:
+        match = re.match(r"rated-(\d+)$", str(cls))
+        if match:
+            return int(match.group(1)) / 2
+    value = node.get("value")
+    if value not in (None, ""):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        if number > 5:
+            return number / 2
+        return number
+    return None
+
+
+def _film_url(slug: str, href: str) -> str:
+    path = href or ""
+    if path.startswith("http"):
+        path = re.sub(r"^https?://(?:www\.)?letterboxd\.com", "", path)
+    if "/film/" in path:
+        slug_match = re.search(r"/film/([^/?#]+)/?", path)
+        if slug_match:
+            return f"{BASE_URL}/film/{slug_match.group(1)}/"
+    if slug:
+        return f"{BASE_URL}/film/{slug}/"
+    return ""
+
+
+def parse_diary_html(html: str) -> tuple[list[dict[str, Any]], int]:
+    """Return diary entries on this page and the last page number."""
+    soup = BeautifulSoup(html or "", "html.parser")
+    last_page = 1
+    for anchor in soup.select(".paginate-pages a, .paginate-page a"):
+        try:
+            value = int(anchor.get_text(strip=True))
+        except ValueError:
+            continue
+        if value > last_page:
+            last_page = value
+
+    entries: list[dict[str, Any]] = []
+    rows = soup.select("tr.diary-entry-row")
+    if not rows:
+        rows = [row for row in soup.select("tr") if row.select_one(".col-daydate, .col-production")]
+    for row in rows:
+        poster = row.select_one("[data-item-slug], [data-film-slug], [data-film-id]")
+        title_link = row.select_one(".col-production h2 a, .col-production h3 a, .col-production a, h2 a, h3 a")
+        item_name = ""
+        slug = ""
+        raw_href = ""
+        if poster is not None:
+            item_name = str(poster.get("data-item-name") or poster.get("data-film-name") or "")
+            slug = str(poster.get("data-item-slug") or poster.get("data-film-slug") or "")
+            raw_href = str(poster.get("data-item-link") or poster.get("data-target-link") or "")
+        if title_link is not None and title_link.get("href"):
+            raw_href = raw_href or str(title_link.get("href"))
+        title = title_link.get_text(strip=True) if title_link else ""
+        release_year: Optional[int] = None
+        year_text = ""
+        year_cell = row.select_one(".col-releaseyear")
+        if year_cell:
+            year_text = year_cell.get_text(strip=True)
+        name_match = re.match(r"^(.*) \((\d{4})\)$", item_name)
+        if not title and name_match:
+            title = name_match.group(1).strip()
+        if name_match and not year_text:
+            year_text = name_match.group(2)
+        if year_text.isdigit():
+            release_year = int(year_text)
+        if not title:
+            continue
+
+        watch_date = None
+        day_link = row.select_one("a.daydate, .col-daydate a")
+        if day_link and day_link.get("href"):
+            date_match = re.search(r"/(\d{4})/(\d{2})/(\d{2})/", str(day_link.get("href")))
+            if date_match:
+                watch_date = f"{date_match.group(1)}-{date_match.group(2)}-{date_match.group(3)}"
+
+        rating_node = row.select_one(".col-rating .rating, .rating[class*='rated-'], input.rateit-field")
+        rewatch = row.select_one(".col-rewatch.icon-status-off") is None and row.select_one(".col-rewatch") is not None
+        if row.select_one(".col-rewatch") is None:
+            rewatch = bool(row.select_one(".icon-rewatch, .rewatch"))
+
+        entries.append({
+            "title": title,
+            "release_year": release_year,
+            "watch_date": watch_date,
+            "rating": _rating(rating_node),
+            "rewatch": rewatch,
+            "film_url": _film_url(slug, raw_href),
+            "slug": slug,
+        })
+    return entries, last_page
+
+
+def _base_urls(username: str, year: int) -> list[str]:
+    return [
+        f"{BASE_URL}/{username}/diary/films/for/{year}/",
+        f"{BASE_URL}/{username}/films/diary/for/{year}/",
+    ]
+
+
+def _page_url(base: str, page: int) -> str:
+    if page <= 1:
+        return base
+    return f"{base.rstrip('/')}/page/{page}/"
+
+
+def _default_fetch(url: str, timeout: int) -> FetchedPage:
+    global _safari, _fetcher_name
+    started = time.perf_counter()
+    with _session_lock:
+        if _safari is None and _fetcher_name != "urllib-fallback":
+            try:
+                from curl_cffi import requests as cffi_requests
+
+                session = cffi_requests.Session(impersonate=os.getenv("LETTERBOXD_SAFARI_IMPERSONATE", "safari"))
+                session.headers.update(HEADERS)
+                _safari = session
+                _fetcher_name = "curl_cffi:safari"
+            except Exception:
+                _fetcher_name = "urllib-fallback"
+                _safari = False
+    if _safari:
+        response = _safari.get(url, timeout=timeout)
+        headers = {str(k): str(v) for k, v in dict(response.headers).items()}
+        return FetchedPage(
+            status_code=int(response.status_code),
+            text=response.text or "",
+            headers=headers,
+            elapsed_ms=int((time.perf_counter() - started) * 1000),
+            fetcher=_fetcher_name,
+            url=url,
+        )
+
+    request = Request(url, headers=HEADERS)
+    try:
+        with urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed Letterboxd host
+            body = response.read().decode("utf-8", "replace")
+            status = int(getattr(response, "status", 200))
+            headers = {str(k): str(v) for k, v in response.headers.items()}
+    except Exception as exc:
+        status = int(getattr(exc, "code", 0) or 0)
+        raw = exc.read() if hasattr(exc, "read") else b""
+        body = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw or "")
+        headers = {}
+        if status == 0:
+            raise DiaryYearError(
+                "scrape_failed",
+                f"Letterboxd request failed for {url}",
+                {"url": url, "error": type(exc).__name__},
+            ) from exc
+    return FetchedPage(
+        status_code=status,
+        text=body,
+        headers=headers,
+        elapsed_ms=int((time.perf_counter() - started) * 1000),
+        fetcher="urllib",
+        url=url,
+    )
+
+
+def _classify(page: FetchedPage) -> str:
+    if page.status_code == 404 or "page not found" in _title_of(page.text).lower():
+        return "not_found"
+    if page.status_code == 429:
+        return "rate_limited"
+    if page.status_code == 403 or _is_cloudflare(page.text):
+        return "blocked"
+    if page.status_code != 200:
+        return "other"
+    if _is_private(page.text):
+        return "private"
+    return "ok"
+
+
+def compute_year_stats(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    ratings = [float(row["rating"]) for row in entries if isinstance(row.get("rating"), (int, float))]
+    months: dict[str, int] = {}
+    by_film: dict[str, dict[str, Any]] = {}
+    for row in entries:
+        watch_date = str(row.get("watch_date") or "")
+        if len(watch_date) >= 7:
+            month = watch_date[:7]
+            months[month] = months.get(month, 0) + 1
+        key = str(row.get("slug") or row.get("film_url") or row.get("title") or "").lower()
+        bucket = by_film.setdefault(key, {"title": row.get("title"), "count": 0, "film_url": row.get("film_url"), "rating": row.get("rating")})
+        bucket["count"] += 1
+        if isinstance(row.get("rating"), (int, float)):
+            bucket["rating"] = row["rating"]
+    busiest = None
+    if months:
+        busiest = sorted(months.items(), key=lambda item: (-item[1], item[0]))[0][0]
+    average = None
+    if ratings:
+        average = round(sum(ratings) / len(ratings), 2)
+    top_rated = sorted(
+        [row for row in entries if isinstance(row.get("rating"), (int, float))],
+        key=lambda row: (-float(row["rating"]), str(row.get("title") or "")),
+    )
+    seen: set[str] = set()
+    highlights: list[dict[str, Any]] = []
+    for row in top_rated:
+        key = str(row.get("slug") or row.get("title"))
+        if key in seen:
+            continue
+        seen.add(key)
+        highlights.append({
+            "title": row.get("title"),
+            "release_year": row.get("release_year"),
+            "rating": row.get("rating"),
+            "watch_date": row.get("watch_date"),
+            "film_url": row.get("film_url"),
+            "poster_url": row.get("poster_url"),
+        })
+        if len(highlights) >= 5:
+            break
+    dates = sorted(str(row["watch_date"]) for row in entries if row.get("watch_date"))
+    return {
+        "entry_count": len(entries),
+        "unique_films": len(by_film),
+        "rewatch_count": sum(1 for row in entries if row.get("rewatch")),
+        "rated_count": len(ratings),
+        "average_rating": average,
+        "busiest_month": busiest,
+        "first_watch": dates[0] if dates else None,
+        "last_watch": dates[-1] if dates else None,
+        "top_rated": highlights,
+    }
+
+
+def _tmdb_poster(title: str, year: Optional[int]) -> Optional[str]:
+    key = os.getenv("TMDB_API_KEY", "").strip()
+    if not key or not title:
+        return None
+    cache_key = (title.strip().lower(), year)
+    with _lock:
+        cached = _film_cache.get(cache_key)
+    if cached is not None:
+        return cached.get("poster_url")
+    params = {"query": title, "api_key": key}
+    if year:
+        params["year"] = str(year)
+    url = "https://api.themoviedb.org/3/search/movie?" + urlencode(params)
+    poster_url = None
+    try:
+        request = Request(url, headers={"Accept": "application/json"})
+        with urlopen(request, timeout=8) as response:  # noqa: S310 - TMDB search URL
+            import json
+            payload = json.loads(response.read().decode("utf-8"))
+        results = payload.get("results") or []
+        if results and results[0].get("poster_path"):
+            poster_url = "https://image.tmdb.org/t/p/w342" + results[0]["poster_path"]
+    except Exception:
+        poster_url = None
+    with _lock:
+        _film_cache[cache_key] = {"poster_url": poster_url}
+    return poster_url
+
+
+def _attach_posters(stats: dict[str, Any]) -> None:
+    for row in stats.get("top_rated") or []:
+        if row.get("poster_url"):
+            continue
+        poster = _tmdb_poster(str(row.get("title") or ""), row.get("release_year"))
+        if poster:
+            row["poster_url"] = poster
+
+
+def scrape_diary_year(
+    username: str,
+    year: int,
+    *,
+    fetch: Optional[Fetch] = None,
+    sleeper: Callable[[float], None] = time.sleep,
+    deadline_seconds: float = DEADLINE_SECONDS,
+) -> dict[str, Any]:
+    fetch = fetch or _default_fetch
+    started = time.perf_counter()
+    deadline = started + deadline_seconds
+    attempts: list[dict[str, Any]] = []
+    chosen: Optional[tuple[str, list[dict[str, Any]], int, FetchedPage]] = None
+    blocked: list[dict[str, Any]] = []
+
+    for base in _base_urls(username, year):
+        if time.perf_counter() > deadline:
+            raise DiaryYearError("timeout", "Diary fetch timed out before the first page finished.", {"attempts": attempts})
+        page = fetch(base, PAGE_TIMEOUT_SECONDS)
+        info = evidence_for(page)
+        attempts.append(info)
+        kind = _classify(page)
+        if kind == "blocked":
+            blocked.append(info)
+            continue
+        if kind == "rate_limited":
+            raise DiaryYearError("rate_limited", "Letterboxd rate limited the diary request.", {"attempts": attempts})
+        if kind == "private":
+            raise DiaryYearError("private_diary", "Letterboxd says this diary is private.", {"attempts": attempts})
+        if kind == "not_found":
+            continue
+        if kind != "ok":
+            continue
+        rows, last_page = parse_diary_html(page.text)
+        if rows or _looks_like_diary(page.text):
+            chosen = (base, rows, last_page, page)
+            break
+
+    if chosen is None:
+        if blocked:
+            raise DiaryYearError(
+                "scrape_blocked",
+                "Letterboxd blocked the diary request before any films could be read.",
+                {"attempts": attempts, "blocked": blocked},
+            )
+        if attempts and all(item.get("http_status") == 404 or "not found" in str(item.get("page_title") or "").lower() for item in attempts):
+            raise DiaryYearError("user_not_found", f"Letterboxd has no public diary for @{username}.", {"attempts": attempts})
+        return _payload(username, year, [], [], started, attempts, cached=False)
+
+    base, rows, last_page, first_page = chosen
+    pages = [{"page": 1, "count": len(rows), "url": base, "elapsed_ms": first_page.elapsed_ms}]
+    entries = list(rows)
+    last_page = min(last_page, MAX_PAGES)
+    for number in range(2, last_page + 1):
+        if time.perf_counter() > deadline:
+            raise DiaryYearError(
+                "timeout",
+                f"Diary fetch timed out after page {number - 1}.",
+                {"attempts": attempts, "pages": pages, "entries_so_far": len(entries)},
+            )
+        sleeper(PAGE_DELAY_SECONDS)
+        url = _page_url(base, number)
+        page = fetch(url, PAGE_TIMEOUT_SECONDS)
+        info = evidence_for(page)
+        attempts.append(info)
+        kind = _classify(page)
+        if kind == "blocked":
+            raise DiaryYearError(
+                "scrape_blocked",
+                f"Letterboxd blocked diary page {number}.",
+                {"attempts": attempts, "pages": pages},
+            )
+        if kind == "rate_limited":
+            raise DiaryYearError("rate_limited", f"Letterboxd rate limited diary page {number}.", {"attempts": attempts, "pages": pages})
+        if kind != "ok":
+            break
+        page_rows, _ = parse_diary_html(page.text)
+        pages.append({"page": number, "count": len(page_rows), "url": url, "elapsed_ms": page.elapsed_ms})
+        if not page_rows:
+            break
+        entries.extend(page_rows)
+
+    entries = [row for row in entries if not row.get("watch_date") or str(row["watch_date"]).startswith(str(year))]
+    return _payload(username, year, entries, pages, started, attempts, cached=False)
+
+
+def _payload(
+    username: str,
+    year: int,
+    entries: list[dict[str, Any]],
+    pages: list[dict[str, Any]],
+    started: float,
+    attempts: list[dict[str, Any]],
+    *,
+    cached: bool,
+) -> dict[str, Any]:
+    stats = compute_year_stats(entries)
+    _attach_posters(stats)
+    return {
+        "ok": True,
+        "cached": cached,
+        "username": username,
+        "year": year,
+        "fetch_ms": 0 if cached else int((time.perf_counter() - started) * 1000),
+        "fetcher": attempts[-1]["fetcher"] if attempts else None,
+        "pages": pages,
+        "page_count": len(pages),
+        "stats": stats,
+        "entries": entries,
+        "attempts": attempts,
+    }
+
+
+def get_year_wrapped(
+    username: str,
+    year: int = WRAPPED_YEAR,
+    *,
+    fetch: Optional[Fetch] = None,
+    sleeper: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Return a cached diary year, sharing one in-flight fetch per user."""
+    key = f"{username}:{year}"
+    now = time.time()
+    with _lock:
+        cached = _cache.get(key)
+        if cached and now - cached[0] < CACHE_TTL_SECONDS:
+            payload = dict(cached[1])
+            payload["cached"] = True
+            payload["fetch_ms"] = 0
+            return payload
+        event = _inflight.get(key)
+        if event is None:
+            event = threading.Event()
+            _inflight[key] = event
+            owner = True
+        else:
+            owner = False
+    if not owner:
+        finished = event.wait(DEADLINE_SECONDS + 5)
+        with _lock:
+            shared = _inflight_box.get(key)
+        if isinstance(shared, dict) and shared.get("ok") is True:
+            payload = dict(shared)
+            payload["cached"] = True
+            payload["deduped"] = True
+            return payload
+        if isinstance(shared, DiaryYearError):
+            raise shared
+        if not finished:
+            raise DiaryYearError("timeout", "Timed out waiting for the diary fetch already in progress.")
+        raise DiaryYearError("scrape_failed", "The in-flight diary fetch did not produce a result.")
+
+    try:
+        payload = scrape_diary_year(username, year, fetch=fetch, sleeper=sleeper)
+        with _lock:
+            _cache[key] = (time.time(), payload)
+            _inflight_box[key] = payload
+        return payload
+    except DiaryYearError as exc:
+        with _lock:
+            _inflight_box[key] = exc
+        raise
+    finally:
+        event.set()
+        with _lock:
+            _inflight.pop(key, None)

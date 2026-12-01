@@ -1,0 +1,15 @@
+{
+  "framework": null,
+  "installCommand": "npm ci --prefix frontend",
+  "buildCommand": "npm run build --prefix frontend",
+  "outputDirectory": "frontend/out",
+  "rewrites": [
+    { "source": "/u/:username", "destination": "/en/year?u=:username" },
+    { "source": "/tr/u/:username", "destination": "/tr/year?u=:username" }
+  ],
+  "functions": {
+    "api/year-wrapped.py": {
+      "maxDuration": 60
+    }
+  }
+}

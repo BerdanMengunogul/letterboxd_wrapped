@@ -1,0 +1,108 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { I18nProvider } from '@/i18n/I18nProvider';
+import YearWrapped from './YearWrapped';
+
+const fetchYearWrapped = vi.hoisted(() => vi.fn());
+
+vi.mock('@/lib/api', () => ({
+  fetchYearWrapped,
+}));
+
+describe('YearWrapped', () => {
+  beforeEach(() => {
+    fetchYearWrapped.mockReset();
+  });
+
+  it('shows diary stats from the fetched payload', async () => {
+    fetchYearWrapped.mockResolvedValue({
+      ok: true,
+      cached: false,
+      username: 'semihmutsuz',
+      year: 2026,
+      fetch_ms: 840,
+      page_count: 2,
+      stats: {
+        entry_count: 3,
+        rewatch_count: 1,
+        average_rating: 4.5,
+        busiest_month: '2026-03',
+        top_rated: [{ title: 'Heat', rating: 5, watch_date: '2026-01-02', film_url: 'https://letterboxd.com/film/heat/' }],
+      },
+      entries: [],
+    });
+
+    render(
+      <I18nProvider locale="en">
+        <YearWrapped locale="en" initialUsername="semihmutsuz" />
+      </I18nProvider>,
+    );
+
+    expect(screen.getByRole('status')).toHaveTextContent(/reading your 2026 diary/i);
+    const heading = await screen.findByRole('heading', { name: /diary entries/i });
+    expect(heading).toHaveTextContent('3');
+    expect(heading).toHaveTextContent('@semihmutsuz');
+    expect(screen.getByText('Heat')).toBeInTheDocument();
+    expect(screen.getByText('4.5')).toBeInTheDocument();
+    expect(screen.getByText('2026-03')).toBeInTheDocument();
+    expect(fetchYearWrapped.mock.calls[0][0]).toBe('semihmutsuz');
+    expect(fetchYearWrapped.mock.calls[0][1].aborted).toBe(false);
+  });
+
+  it('shows an empty diary without inventing films', async () => {
+    fetchYearWrapped.mockResolvedValue({
+      ok: true,
+      username: 'quiet',
+      year: 2026,
+      stats: { entry_count: 0, top_rated: [] },
+    });
+    render(
+      <I18nProvider locale="en">
+        <YearWrapped locale="en" initialUsername="quiet" />
+      </I18nProvider>,
+    );
+    expect(await screen.findByText(/no 2026 diary entries/i)).toBeInTheDocument();
+    expect(screen.queryByText('Heat')).not.toBeInTheDocument();
+  });
+
+  it('shows a Cloudflare block with the server evidence', async () => {
+    const error = new Error('blocked') as Error & { code: string; evidence: unknown };
+    error.code = 'scrape_blocked';
+    error.evidence = {
+      blocked: [{
+        url: 'https://letterboxd.com/semihmutsuz/diary/films/for/2026/',
+        http_status: 403,
+        cf_ray: 'abc123-CMH',
+        cf_mitigated: 'challenge',
+        page_title: 'Just a moment...',
+        fetcher: 'curl_cffi:safari',
+      }],
+    };
+    fetchYearWrapped.mockRejectedValue(error);
+
+    render(
+      <I18nProvider locale="en">
+        <YearWrapped locale="en" initialUsername="semihmutsuz" />
+      </I18nProvider>,
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/letterboxd blocked this server/i);
+    expect(screen.getByText(/abc123-CMH/)).toBeInTheDocument();
+    expect(screen.getByText(/Just a moment/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /upload a zip instead/i })).toHaveAttribute('href', '/en');
+    await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
+  });
+
+  it('names an unknown username', async () => {
+    const error = new Error('missing') as Error & { code: string };
+    error.code = 'user_not_found';
+    fetchYearWrapped.mockRejectedValue(error);
+    render(
+      <I18nProvider locale="en">
+        <YearWrapped locale="en" initialUsername="not_a_person" />
+      </I18nProvider>,
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(/username not found/i);
+  });
+});
